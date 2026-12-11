@@ -1,0 +1,201 @@
+//! Bosch BMI270 DS000-08 rev 1.6, sections 4.4, 5 and 6. Data path covers acceleration
+//! in headerless FIFO mode. Other feature images are uncharacterized, not necessarily invalid.
+use super::CPU_HZ;
+use std::collections::VecDeque;
+const IMAGE: &[u8;8192] = include_bytes!("bmi270.bin");
+const US: u64 = CPU_HZ/1_000_000;
+pub struct Bmi270 {
+    pub reads: u64,
+    pub drained: u64,
+    pub violations: Vec<&'static str>,
+    pub unknown_image: bool,
+    pub unsupported_fifo: bool,
+    pub ready_delay_us: u32,
+    /// Environment supplies acceleration in g at each conversion time.
+    pub acceleration: fn(u64)->[f64;3],
+    regs: [u8;128],
+    reset: u64, settle: u64, ready: Option<u64>,
+    addr: usize, upload: Option<Box<[u8;8192]>>,
+    next: u64, period: u64, fresh: bool,
+    shadow: Option<([u8;6],u16)>, draining: bool,
+    sample: [u8;6], fifo: VecDeque<u8>,
+}
+impl Default for Bmi270 {
+    fn default() -> Self {
+        let mut regs = [0;128];
+        regs[0x7c] = 3;
+        regs[0x40] = 0xa8;
+        regs[0x41] = 2;
+        regs[0x48] = 2;
+        regs[0x49] = 0x10;
+        Self { regs, reads:0,drained:0,violations:Vec::new(), unknown_image:false,unsupported_fifo:false,
+            acceleration: |_| [0.,0.,1.], reset:0,settle:0,ready:None,ready_delay_us:20_000,
+            addr:0,upload:None,next:0,period:CPU_HZ/100,fresh:false,shadow:None,draining:false,sample:[0;6],fifo:VecDeque::new() }
+    }
+}
+impl Bmi270 {
+    pub(super) fn reset_at(&mut self, now: u64) {
+        *self = Self { reset:now, acceleration:self.acceleration, ready_delay_us:self.ready_delay_us,
+            violations:std::mem::take(&mut self.violations), ..Self::default() };
+    }
+    // §5.1 shadow group. Freeze data and length through the read transaction.
+    pub(super) fn start(&mut self, read: bool, reg: u8) {
+        self.draining = read && reg == 0x26;
+        self.shadow = read.then_some((self.sample,self.fifo.len() as u16));
+    }
+    pub fn ready(&self, now: u64) -> bool { self.ready.is_some_and(|t| now>=t) }
+    pub(super) fn advance(&mut self, now: u64) {
+        if self.regs[0x7d] & 4 == 0 || self.period == 0 || !self.ready(now) { return; }
+        while self.next <= now {
+            let scale = f64::from(16384 >> (self.regs[0x41]&3));
+            for (out,x) in self.sample.as_chunks_mut::<2>().0.iter_mut().zip((self.acceleration)(self.next)) {
+                out.copy_from_slice(&((x*scale) as i16).to_le_bytes());
+            }
+            self.fresh = true;
+            if self.regs[0x49] & 0xf0 == 0x40 {
+                if self.fifo.len()+6 <= 2048 {
+                    self.fifo.extend(self.sample);
+                } else if self.draining || !self.fifo.len().is_multiple_of(6) {
+                    self.regs[2] |= 1<<6;
+                } else if self.regs[0x48] & 1 == 0 {
+                    self.fifo.drain(..6);
+                    self.fifo.extend(self.sample);
+                }
+            }
+            self.next += self.period;
+        }
+    }
+    pub(super) fn write(&mut self, reg: u8, v: u8, now: u64) {
+        if reg >= 128 || now < self.reset + 450*US { return; }
+        let prev = self.regs[reg as usize];
+        self.regs[reg as usize] = v;
+        match reg {
+            0x7e if v == 0xb6 => self.reset_at(now),
+            0x7e if v == 0xb0 => self.fifo.clear(),
+            0x7c if prev & 1 != 0 && v & 1 == 0 => self.settle = now + 450*US,
+            0x59 if v == 0 => {
+                if now < self.settle || self.regs[0x7c]&1 != 0 { self.violations.push("BMI270 upload before power save exit"); }
+                if self.ready.is_some() { self.violations.push("BMI270 repeated initialization without reset"); }
+                self.upload = Some(Box::new([0xff;8192]));
+                self.addr = 0;
+            }
+            0x5b | 0x5c => self.addr = 2*(usize::from(self.regs[0x5b]&15) + 16*usize::from(self.regs[0x5c])),
+            0x5e => {
+                if let Some(byte) = self.upload.as_mut().and_then(|image| image.get_mut(self.addr)) { *byte = v; }
+                else if self.addr <= 8192 { self.violations.push("BMI270 upload outside configuration memory"); }
+                self.addr = self.addr.saturating_add(1);
+            }
+            0x59 if v == 1 => {
+                self.unknown_image = self.upload.take().as_deref() != Some(IMAGE);
+                self.ready = (!self.unknown_image).then(|| now + u64::from(self.ready_delay_us)*US);
+            }
+            0x49 => self.unsupported_fifo = v&0xe0 != 0 && v&0xf0 != 0x40,
+            0x40 => {
+                self.period = match v&15 { rate @ 1..=12 => CPU_HZ / 1600 * (1 << (12-rate)), _ => 0 };
+                self.next = now + self.period;
+            }
+            0x7d if prev&4 == 0 && v&4 != 0 => self.next = now + self.period,
+            _ => {}
+        }
+    }
+    pub(super) fn read(&mut self, reg: u8, now: u64) -> u8 {
+        if now < self.reset + 450*US { return 0; }
+        match reg {
+            0 => 0x24,
+            2 => std::mem::take(&mut self.regs[2]),
+            3 => 0x10 | u8::from(self.fresh)<<7,
+            0x0c..=0x11 => {
+                if reg == 0x11 { self.reads += 1; }
+                if reg == 0x0d { self.fresh = false; }
+                self.shadow.map_or(self.sample,|s| s.0)[usize::from(reg-12)]
+            }
+            0x18..=0x1a => ((now.saturating_sub(self.reset))/(CPU_HZ/25600)).to_le_bytes()[usize::from(reg-0x18)],
+            0x21 => u8::from(self.ready(now)),
+            0x24..=0x25 => self.shadow.map_or(self.fifo.len() as u16,|s| s.1).to_le_bytes()[usize::from(reg-0x24)],
+            0x26 => {
+                self.draining = true;
+                if let Some(v) = self.fifo.pop_front() { self.drained += 1; v } else { 0x80 }
+            }
+            _ => self.regs.get(reg as usize).copied().unwrap_or(0),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn upload(chunk: usize, wait: u64, corrupt: bool) -> Bmi270 {
+        let mut b = Bmi270::default();
+        assert_eq!(b.read(0,449*US),0);
+        assert_eq!(b.read(0,450*US),0x24);
+        b.write(0x7c,0,450*US);
+        let wait = wait+450*US;
+        b.write(0x59,0,wait);
+        for (n,part) in IMAGE.chunks(chunk).enumerate() {
+            let word = n*chunk/2;
+            b.write(0x5b,(word&15) as u8,wait);
+            b.write(0x5c,(word>>4) as u8,wait);
+            for (i,&byte) in part.iter().enumerate() {
+                b.write(0x5e,byte ^ u8::from(corrupt && n==0 && i==3),wait);
+            }
+        }
+        b.write(0x59,1,wait);
+        b
+    }
+    #[test]
+    fn word_addresses_chunking_and_ready_polling() {
+        for chunk in [2,64,128,254,8192] {
+            let mut b = upload(chunk,450*US,false);
+            assert!(!b.unknown_image && b.violations.is_empty());
+            for ms in 0..20 { assert_eq!(b.read(0x21,(900+ms*1000)*US),0); }
+            assert_eq!(b.read(0x21,20900*US),1);
+        }
+        let mut early = upload(128,449*US,false);
+        assert!(!early.violations.is_empty());
+        assert_eq!(early.read(0x21,21_000*US),1,"undocumented consequence, report the violation separately");
+        let damaged = upload(64,450*US,true);
+        assert!(damaged.unknown_image && !damaged.ready(CPU_HZ));
+    }
+    #[test]
+    fn avoid_torn_samples_and_protect_the_fifo_tail() {
+        for stop in [false,true] {
+            let mut b = upload(64,450*US,false);
+            b.acceleration = |t| [if t<=CPU_HZ+CPU_HZ/25 { 1. } else { -1. },0.,0.];
+            b.write(0x48,u8::from(stop),CPU_HZ);
+            b.write(0x49,0x40,CPU_HZ);
+            b.write(0x40,0xa6,CPU_HZ);
+            b.write(0x7d,4,CPU_HZ);
+            b.advance(CPU_HZ+CPU_HZ/25);
+            b.start(true,12);
+            assert_eq!(b.read(12,2*CPU_HZ),0);
+            b.advance(2*CPU_HZ);
+            assert_eq!(b.read(13,2*CPU_HZ),16);
+            b.start(true,12);
+            assert_eq!(b.read(13,2*CPU_HZ),240);
+            b.advance(CPU_HZ+342*CPU_HZ/25);
+            assert_eq!(b.fifo.len(),2046);
+            assert_eq!(b.fifo[1],if stop { 16 } else { 240 });
+            b.start(true,0x26);
+            assert_eq!(b.read(0x26,15*CPU_HZ),0);
+            b.advance(15*CPU_HZ);
+            assert_eq!(b.fifo.len(),2045);
+            assert_eq!(b.read(2,15*CPU_HZ),64);
+            assert_eq!(b.read(2,15*CPU_HZ),0);
+        }
+    }
+    #[test]
+    fn odr_fifo_and_sensor_clock_are_independent_of_reads() {
+        let mut b = upload(64,450*US,false);
+        b.write(0x40,0xa7,CPU_HZ);
+        b.write(0x49,0x40,CPU_HZ);
+        b.write(0x7d,4,CPU_HZ);
+        b.advance(2*CPU_HZ);
+        assert_eq!(b.fifo.len(),300);
+        assert_eq!(b.read(0x19,2*CPU_HZ),200);
+        let wrap = (1<<24)*(CPU_HZ/25600);
+        assert_eq!(b.read(0x1a,wrap-1),255);
+        assert_eq!(b.read(0x1a,wrap),0);
+        b.write(0x7e,0xb6,wrap);
+        assert!(!b.ready(wrap) && b.fifo.is_empty());
+    }
+}

@@ -8,6 +8,7 @@
 //! - `WaveshareLcd4b` — ESP32-S3-Touch-LCD-4B
 //! - `WaveshareAmoled18V2` — ESP32-S3-Touch-AMOLED-1.8 V2
 //! - `WaveshareAmoled175` — ESP32-S3-Touch-AMOLED-1.75
+//! - `k150::machine` — M5Stack StickS3, including package and clocks
 //! - `StopWatch` — M5Stack StopWatch
 //! - `NoBoard` — a bare module: nothing on the pins (any ESP32-S3 firmware, console only)
 pub use esp_soc::board::{Board, BoardEdge, BoardModel, NoBoard, VirtualCycle};
@@ -39,3 +40,4 @@ pub fn make_board(name: &str) -> Option<Board> {
         _ => None,
     }
 }
+pub mod k150;
