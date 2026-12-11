@@ -164,3 +164,22 @@ fn the_dma_reaches_internal_sram_only() {
     assert_ne!(b.page_ver[vbase + page], before);
     assert_eq!(b.read32(0x3FC9_0000).unwrap(), 0x0403_0201);
 }
+
+/// A route change can disconnect a controller but cannot plug a serial host into the board.
+#[test]
+fn routing_the_phy_does_not_reconnect_an_absent_serial_host() {
+    let mut b = bus();
+    b.set_usb_serial_host(false);
+    b.write32(RTC_USB_CONF, 1 << 20 | 1 << 19).unwrap();
+    b.write32(RTC_USB_CONF, 1 << 20).unwrap();
+    assert!(!b.periph.usb.connected, "preserve the unplugged host across PHY routing");
+    b.write32(RTC_USB_CONF, 1 << 20 | 1 << 19).unwrap();
+    esp_soc::SocBus::reboot(&mut b, [0; 6]);
+    b.write32(RTC_USB_CONF, 1 << 20).unwrap();
+    assert!(!b.periph.usb.connected, "a reset must preserve the unplugged host");
+    b.write32(RTC_USB_CONF, 1 << 20 | 1 << 19).unwrap();
+    b.set_usb_serial_host(true);
+    assert!(!b.periph.usb.connected, "OTG still owns the PHY");
+    b.write32(RTC_USB_CONF, 1 << 20).unwrap();
+    assert!(b.periph.usb.connected);
+}

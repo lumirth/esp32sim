@@ -1076,6 +1076,14 @@ impl SocBus {
 
     /// The host changed the USB cable's schedule: re-derive the tick budget at the next tick.
     pub(crate) fn expire_tick_budget(&mut self) { self.flush_ticks(); self.tick_budget = 1; }
+
+    /// Attach or remove the simulated USB-Serial-JTAG host, independent of PHY routing.
+    /// The OTG host has its own link and cable requests.
+    pub fn set_usb_serial_host(&mut self, present: bool) {
+        self.expire_tick_budget();
+        self.periph.serial_host_present = present;
+        self.periph.usb.connected = present && !self.periph.usb_phy_to_otg();
+    }
     /// Every routed pin of a completed transmitter receives its frame (mirrored strips).
     #[cold]
     #[inline(never)]

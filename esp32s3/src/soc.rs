@@ -209,6 +209,7 @@ impl esp_soc::SocBus for SocBus {
         p.spi0.octal_flash = old.spi0.octal_flash; p.spi1.octal_flash = old.spi1.octal_flash; p.spi1.flash_cr2 = old.spi1.flash_cr2;
         p.spi0.psram_mr[2] = old.spi0.psram_mr[2]; p.spi1.psram_mr[2] = old.spi1.psram_mr[2];
         p.rtc.ram = old.rtc.ram; p.rtc.slow_ticks = old.rtc.slow_ticks; p.rtc.reset_cause = cause;
+        p.serial_host_present = old.serial_host_present;
         p.usb.connected = old.usb.connected;            // the host side of the USB cable is not reset
         p.usb.rx_dropped = old.usb.rx_dropped;          // the end-of-run count is for the whole run
         // The card keeps its power and its state; IDF's init resets it with CMD0. The USB-OTG

@@ -251,6 +251,7 @@ impl Device for FeIq {
 // ------------------------------------------------------------------ all together
 pub struct Peripherals {
     pub usb: UsbSerialJtag,
+    pub(crate) serial_host_present: bool,
     pub uart: [Uart; 3],
     pub systimer: Systimer,
     pub timg: [TimerGroup; 2],
@@ -403,7 +404,7 @@ impl Peripherals {
     pub(crate) fn clock_cycles(&self) -> u64 { self.clock.cycles() }
     pub fn new(mac: [u8; 6]) -> Self {
         Peripherals {
-            usb: UsbSerialJtag::new(CPU_HZ), uart: [Uart::new(UartLayout::S3), Uart::new(UartLayout::S3), Uart::new(UartLayout::S3)], systimer: Systimer::new(),
+            usb: UsbSerialJtag::new(CPU_HZ), serial_host_present: true, uart: [Uart::new(UartLayout::S3), Uart::new(UartLayout::S3), Uart::new(UartLayout::S3)], systimer: Systimer::new(),
             timg: [TimerGroup::with_use_xtal(), TimerGroup::with_use_xtal()], intmatrix: IntMatrix::new(), gpio: Gpio::new().with_reset_pads(&IO_MUX_RESET), ledc: Ledc::new(LedcLayout::S3), mcpwm: [Mcpwm::new(160, 9), Mcpwm::new(166, 9)], rtc: RtcCntl::new(),
             efuse: Efuse::new(mac), system: SystemRegs::new(0x30), extmem: Extmem::new(), spi0: SpiMem::new(false), spi1: SpiMem::new(true),
             i2c: [crate::i2c::I2c::new(), crate::i2c::I2c::new()], lcd_cam: LcdCam::new(), spi2: GpSpi::new().diverting_dma_rx(), spi3: GpSpi::with_host(3).diverting_dma_rx(), pcnt: Pcnt::new(PcntLayout::S3), wifi: WifiMac::new(CPU_HZ), fe: FeIq { word: 0 },
@@ -438,7 +439,7 @@ impl Peripherals {
         let otg = self.usb_phy_to_otg();
         let wrap = self.misc.generic.get(&0x39).map_or(0, |r| r.read(0));
         self.usb_otg.set_phy(otg && wrap & (1 << 2) == 0);
-        self.usb.connected = !otg;
+        self.usb.connected = self.serial_host_present && !otg;
     }
 
     /// A GPIO matrix input signal's level: the pin IN_SEL names, or the constant inputs 0x38
