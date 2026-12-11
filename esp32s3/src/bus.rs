@@ -41,6 +41,10 @@ const _: () = {
     assert!(DBUS_LOW.is_multiple_of(16) && IBUS_LOW.is_multiple_of(16));
 };
 
+/// Contents of a flash range immediately after one guest SPI1 program or erase.
+/// The current controller completes commands synchronously. Image loading and PSRAM are excluded.
+pub struct FlashWrite { pub offset: usize, pub bytes: Vec<u8> }
+
 pub struct SocBus {
     pub ble: esp_soc::ble::vhci::Ble,
     pub sram: Vec<u8>,
@@ -49,6 +53,8 @@ pub struct SocBus {
     pub rtc_fast: Vec<u8>,
     pub rtc_slow: Vec<u8>,
     pub flash: Vec<u8>,
+    /// Set to Some(Vec::new()) to record command boundaries. Take the log when done.
+    pub flash_log: Option<Vec<FlashWrite>>,
     pub psram: Vec<u8>,
     pub mmu: [u32; MMU_ENTRIES],
     pub periph: Peripherals,
@@ -187,7 +193,7 @@ impl SocBus {
         let bus_uninit = SocBus {
             ble: Default::default(),
             sram: vec![0; SRAM_SIZE], irom: vec![0; (IROM_MASK_HIGH - IROM_MASK_LOW) as usize], drom: vec![0; (DROM_MASK_HIGH - DROM_MASK_LOW) as usize],
-            rtc_fast: vec![0; 8192], rtc_slow: vec![0; 8192], flash: vec![0xff; flash_size], psram: vec![0; psram_size],
+            rtc_fast: vec![0; 8192], rtc_slow: vec![0; 8192], flash: vec![0xff; flash_size], flash_log: None, psram: vec![0; psram_size],
             mmu: [MMU_INVALID; MMU_ENTRIES], periph: Peripherals::new(mac), board: Box::new(crate::board::Atech14::new()), uart_pins: false, cycles: 0, last_fault: None, spi2_dma_fault: None, irq_dirty: false, ena_latency: Default::default(), gpio_events: None, debug: Default::default(), board_edges: true,
             spi2_timing: false, spi2_scheduled: None, spi2_pins: None, spi3_dma_fault: None, spi3_pins: None,
             tlb: vec![TlbEntry::EMPTY; TLB_SIZE], page_ver: Vec::new(), ver_base: [0; 7], flash_epoch: BUS_EPOCHS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 32, code_blk: Vec::new(), tick_pending: 0, tick_budget: 0, defer_mmio: false, mmio_deferred: false, vq_violations: 0,
@@ -619,7 +625,21 @@ impl SocBus {
         if self.periph.spi_exec {
             self.periph.spi_exec = false;
             self.periph.spi1.execute(&mut self.flash, &mut self.psram);
-            for (m, off, len) in std::mem::take(&mut self.periph.spi1.dirty) { self.note_written(match m { crate::periph::DirtyMem::Flash => SRC_FLASH, crate::periph::DirtyMem::Psram => SRC_PSRAM }, off, len); }
+            for (mem, off, len) in std::mem::take(&mut self.periph.spi1.dirty) {
+                use crate::periph::DirtyMem;
+                let src = match mem {
+                    DirtyMem::Flash => {
+                        // SpiMem reports the requested span even when only a prefix fits.
+                        if let Some(log) = &mut self.flash_log {
+                            let end = off.saturating_add(len).min(self.flash.len());
+                            if off < end { log.push(FlashWrite { offset: off, bytes: self.flash[off..end].to_vec() }); }
+                        }
+                        SRC_FLASH
+                    }
+                    DirtyMem::Psram => SRC_PSRAM,
+                };
+                self.note_written(src, off, len);
+            }
         }
     }
 
