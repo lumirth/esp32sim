@@ -14,7 +14,14 @@ pub const RX_QUEUE_MAX: usize = 256 * 1024;
 /// The bookkeeping a queued packet costs besides its bytes: its `Vec` and the allocation.
 pub const RX_PACKET_COST: usize = 32;
 
+/// USB 2.0 ch. 9 states visible at the fixed-function serial interface.
+/// The host supplies completed control requests, not a packet-level EP0 model.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum SerialState { Attached, Default, Addressed, Configured }
+
 pub struct UsbSerialJtag {
+    state: Option<SerialState>,
+    suspended: bool,
     pub connected: bool,          // emulate a host: SOF every 1 ms
     sof_period: u64,
     pub dbg: bool,
@@ -33,11 +40,64 @@ pub struct UsbSerialJtag {
     ram: RegRam,
 }
 impl UsbSerialJtag {
-    pub fn new(cpu_hz: u64) -> Self { UsbSerialJtag { sof_period: cpu_hz / 4000, connected: true, dbg: false, sof_count: 0, sof_acc: 0, tx_fifo: Vec::new(), tx_out: Vec::new(), rx_packets: Default::default(), rx_queued: 0, rx_dropped: 0, rx: Default::default(), int_raw: 0, int_ena: 0, conf0: 0, ram: RegRam::new() } }
+    pub fn new(cpu_hz: u64) -> Self { UsbSerialJtag { state:None,suspended:false, sof_period: cpu_hz / 4000, connected: true, dbg: false, sof_count: 0, sof_acc: 0, tx_fifo: Vec::new(), tx_out: Vec::new(), rx_packets: Default::default(), rx_queued: 0, rx_dropped: 0, rx: Default::default(), int_raw: 0, int_ena: 0, conf0: 0, ram: RegRam::new() } }
     /// USB 2.0 section 7.1.12, full-speed host. The legacy default accelerates frames.
-    pub fn full_speed(&mut self, reference_hz: u64) { self.sof_period = (reference_hz / 1000).max(1); self.sof_acc = 0; }
+    pub fn full_speed(&mut self, reference_hz: u64) {
+        self.sof_period = (reference_hz / 1000).max(1);
+        self.sof_acc = 0;
+        self.state = Some(SerialState::Attached);
+    }
+    fn clear_endpoints(&mut self) {
+        self.rx.clear(); self.rx_packets.clear(); self.rx_queued = 0;
+        self.tx_fifo.clear(); self.tx_out.clear(); self.int_raw = 0;
+        self.sof_acc = 0;
+        self.suspended = false;
+    }
+    pub fn host_present(&mut self, present: bool) {
+        if self.connected != present && self.state.is_some() {
+            self.clear_endpoints();
+            self.state = Some(SerialState::Attached);
+        }
+        self.connected = present;
+    }
+    pub fn suspend(&mut self, suspended: bool) { self.suspended = suspended; }
+    /// ESP-IDF 5.5.1 usb_serial_jtag_reg.h USB_BUS_RESET_INT_RAW bit 9.
+    pub fn bus_reset(&mut self) -> bool {
+        if !self.connected || self.state.is_none() { return false; }
+        self.clear_endpoints();
+        // S3 usb_serial_jtag_reg.h: SERIAL_IN_EMPTY_INT_RAW resets high.
+        self.int_raw = (1<<9) | (1<<3);
+        self.state = Some(SerialState::Default);
+        true
+    }
+    pub fn set_address(&mut self, address: u8) -> bool {
+        if self.suspended || !self.connected || self.state != Some(SerialState::Default) || !(1..=127).contains(&address) { return false; }
+        self.state = Some(SerialState::Addressed);
+        true
+    }
+    pub fn configure(&mut self) -> bool {
+        if self.suspended || !self.connected || self.state != Some(SerialState::Addressed) { return false; }
+        self.state = Some(SerialState::Configured);
+        true
+    }
+    pub fn configured(&self) -> bool {
+        self.connected && !self.suspended && self.state == Some(SerialState::Configured)
+    }
+    pub fn until_frame(&self) -> Option<u64> {
+        (self.state.is_some() && self.connected && !self.suspended && self.int_ena & 2 != 0 && self.int_raw & 2 == 0)
+            .then(|| self.sof_period - self.sof_acc)
+    }
     pub fn tick(&mut self, cycles: u64) {
-        if !self.connected { return; }
+        if !self.connected || self.suspended { return; }
+        if self.state.is_none() {
+            self.sof_acc += cycles;
+            if self.sof_acc >= self.sof_period {
+                self.sof_acc -= self.sof_period;
+                self.int_raw |= 2;
+                if self.dbg { self.sof_count += 1; }
+            }
+            return;
+        }
         self.sof_acc += cycles;
         if self.sof_acc >= self.sof_period {
             self.sof_count += self.sof_acc / self.sof_period;
@@ -66,7 +126,9 @@ impl UsbSerialJtag {
             _ => self.ram.write(off, v),
         }
     }
-    fn flush(&mut self) { if self.dbg { eprintln!("[usb] flush {} bytes: {:?}", self.tx_fifo.len(), String::from_utf8_lossy(&self.tx_fifo)); } self.tx_out.extend_from_slice(&self.tx_fifo); self.tx_fifo.clear(); self.int_raw |= 1 << 3; }
+    fn flush(&mut self) {
+        if self.state.is_some() && !self.configured() { self.tx_fifo.clear(); return; }
+        if self.dbg { eprintln!("[usb] flush {} bytes: {:?}", self.tx_fifo.len(), String::from_utf8_lossy(&self.tx_fifo)); } self.tx_out.extend_from_slice(&self.tx_fifo); self.tx_fifo.clear(); self.int_raw |= 1 << 3; }
     fn raw(&self) -> u32 { self.int_raw }
     /// Bytes from the host. The interface is USB: a transfer arrives as packets of at most 64
     /// bytes, and `SERIAL_OUT_RECV_PKT` is raised once per packet. Drivers rely on that —
@@ -78,6 +140,7 @@ impl UsbSerialJtag {
     /// (`rx_dropped`): none of the hosts that send here (the page, scripts, `--serial`, Cooja)
     /// can be told to wait.
     pub fn host_input(&mut self, data: &[u8]) {
+        if self.state.is_some() && !self.configured() { return; }
         for (i, chunk) in data.chunks(USB_PACKET).enumerate() {
             let cost = chunk.len() + RX_PACKET_COST;
             if self.rx_queued + cost > RX_QUEUE_MAX { self.rx_dropped += (data.len() - i * USB_PACKET) as u64; break; }

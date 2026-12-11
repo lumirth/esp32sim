@@ -209,6 +209,8 @@ impl esp_soc::SocBus for SocBus {
         p.spi0.jedec = old.spi0.jedec; p.spi1.jedec = old.spi1.jedec;   // the flash chip is not reset: its ID keeps the --flash-mb capacity
         // Nor is the octal flash (it stays in its OPI mode until the ROM
         // resets it) or the PSRAM (MR2 is read-only and keeps its density).
+        p.spi1.defer_quad = old.spi1.defer_quad;
+        p.spi1.status |= old.spi1.status & 1;
         p.spi0.octal_flash = old.spi0.octal_flash; p.spi1.octal_flash = old.spi1.octal_flash; p.spi1.flash_cr2 = old.spi1.flash_cr2;
         p.spi0.psram_mr[2] = old.spi0.psram_mr[2]; p.spi1.psram_mr[2] = old.spi1.psram_mr[2];
         p.rtc.ram = old.rtc.ram; p.rtc.slow_ticks = old.rtc.slow_ticks; p.rtc.reset_cause = cause;

@@ -6,7 +6,27 @@ use crate::regram::RegRam;
 pub enum DirtyMem { Flash, Psram }
 
 // ------------------------------------------------------------------ SPI flash controller (SPI_MEM: SPI1 = command engine, SPI0 = cache path)
+/// One mutation of a quad flash die. Keep the payload private until the die finishes.
+pub enum FlashOp { Program(usize,Vec<u8>), Erase(usize,usize) }
+impl FlashOp {
+    pub fn span(&self) -> (usize,usize) {
+        match self { Self::Program(a,data) => (*a,data.len()), Self::Erase(a,len) => (*a,*len) }
+    }
+    pub fn commit(self, flash: &mut [u8]) -> (DirtyMem,usize,usize) {
+        let (off,len) = self.span();
+        if let Some(range) = flash.get_mut(off..) {
+            match self {
+                Self::Program(_,data) => { for (byte,value) in range.iter_mut().zip(data) { *byte &= value; } }
+                Self::Erase(_,_) => { let end = range.len().min(len); range[..end].fill(0xff); }
+            }
+        }
+        (DirtyMem::Flash,off,len)
+    }
+}
+
 pub struct SpiMem {
+    pub defer_quad: bool,
+    pub submitted: Option<FlashOp>,
     /// Whether a PSRAM device sits on CS1. True for the S3; the C3 has no PSRAM, and without
     /// this a flash command issued with CS0 disabled is misrouted to the PSRAM branch and
     /// answered with zeros (found on real C3 silicon: `E memspi: no response`).
@@ -80,7 +100,7 @@ pub fn flash_jedec(octal: bool, bytes: usize) -> [u8; 3] {
 
 impl SpiMem {
     pub fn new(is_spi1: bool) -> Self {
-        let mut s = SpiMem { has_psram: true, addr_msb_aligned: false, regs: RegRam::new(), dirty: Vec::new(), w: [0; 16], pending_cmd: 0, status: 0x200, jedec: [0x20, 0x40, 0x17], is_spi1, log: false , psram_mr: [0x09, 0x0d, 0x8b, 0x00, 0x20, 0, 0, 0, 0x03], octal_flash: false, flash_cr2: 0, classic_quad: None };
+        let mut s = SpiMem { defer_quad:false, submitted:None, has_psram: true, addr_msb_aligned: false, regs: RegRam::new(), dirty: Vec::new(), w: [0; 16], pending_cmd: 0, status: 0x200, jedec: [0x20, 0x40, 0x17], is_spi1, log: false , psram_mr: [0x09, 0x0d, 0x8b, 0x00, 0x20, 0, 0, 0, 0x03], octal_flash: false, flash_cr2: 0, classic_quad: None };
         // SPI1 comes out of reset with a command phase: USER.USR_COMMAND = 1 and USER2.USR_COMMAND_BITLEN = 7
         // (IDF v5.5.4 components/soc/esp32c3/register/soc/spi_mem_reg.h:328,438; the S3 and C6 headers agree).
         // The C3 ROM's `esp_rom_spiflash_read` only read-modify-writes the other USER bits and the low half of
@@ -178,6 +198,17 @@ impl SpiMem {
     }
     fn w_bytes(&self, n: usize) -> Vec<u8> { let mut o = Vec::with_capacity(n); for i in 0..n { o.push((self.w[(i / 4) & 15] >> ((i % 4) * 8)) as u8); } o }
     fn set_w_bytes(&mut self, data: &[u8]) { for w in self.w.iter_mut() { *w = 0; } for (i, b) in data.iter().enumerate().take(64) { self.w[i / 4] |= (*b as u32) << ((i % 4) * 8); } }
+
+    fn mutate(&mut self, flash: &mut [u8], op: FlashOp) {
+        if self.defer_quad {
+            if self.status & 3 != 2 { return; } // WEL required, WIP must be clear
+            self.submitted = Some(op);
+            self.status |= 1;
+        } else {
+            self.dirty.push(op.commit(flash));
+        }
+        self.status &= !2;
+    }
 
     pub fn execute(&mut self, flash: &mut [u8], psram: &mut [u8]) {
         let cmd = self.pending_cmd; self.pending_cmd = 0;
@@ -282,11 +313,11 @@ impl SpiMem {
                 0x04 => self.status &= !0x02,                      // WRDI
                 0x01 | 0x31 | 0x11 => self.status &= !0x02,        // WRSR*: latch consumed (keep QE set)
                 0x15 => self.set_w_bytes(&[0x00]),
-                0x02 | 0x32 | 0x38 => { let d = self.w_bytes(mosi_bytes); for (i, b) in d.iter().enumerate() { let x = addr as usize + i; if x < fsize { flash[x] &= *b; } } self.dirty.push((DirtyMem::Flash, addr as usize, d.len())); self.status &= !0x02; }
-                0x20 => { let a = (erase_addr as usize) & !0xfff; for b in flash.iter_mut().take((a + 0x1000).min(fsize)).skip(a) { *b = 0xff; } self.dirty.push((DirtyMem::Flash, a, 0x1000)); self.status &= !0x02; }
-                0x52 => { let a = (erase_addr as usize) & !0x7fff; for b in flash.iter_mut().take((a + 0x8000).min(fsize)).skip(a) { *b = 0xff; } self.dirty.push((DirtyMem::Flash, a, 0x8000)); self.status &= !0x02; }
-                0xd8 => { let a = (erase_addr as usize) & !0xffff; for b in flash.iter_mut().take((a + 0x10000).min(fsize)).skip(a) { *b = 0xff; } self.dirty.push((DirtyMem::Flash, a, 0x10000)); self.status &= !0x02; }
-                0xc7 | 0x60 => { for b in flash.iter_mut() { *b = 0xff; } self.dirty.push((DirtyMem::Flash, 0, fsize)); self.status &= !0x02; }
+                0x02 | 0x32 | 0x38 => self.mutate(flash, FlashOp::Program(addr as usize,self.w_bytes(mosi_bytes))),
+                0x20 => self.mutate(flash, FlashOp::Erase(erase_addr as usize & !0xfff,0x1000)),
+                0x52 => self.mutate(flash, FlashOp::Erase(erase_addr as usize & !0x7fff,0x8000)),
+                0xd8 => self.mutate(flash, FlashOp::Erase(erase_addr as usize & !0xffff,0x10000)),
+                0xc7 | 0x60 => self.mutate(flash, FlashOp::Erase(0,fsize)),
                 _ => { if has_miso { self.set_w_bytes(&vec![0u8; miso_bytes]); } }
             }
             return;
@@ -300,14 +331,11 @@ impl SpiMem {
         // RDSR (bit 27): RD_STATUS already reflects the live status register
         if cmd & (1 << 25) != 0 {                                                                                // PP
             let n = if addr_reg >> 24 != 0 { (addr_reg >> 24) as usize } else { mosi_bytes };
-            let d = self.w_bytes(n);
-            for (i, b) in d.iter().enumerate() { let x = (fixed & 0xff_ffff) as usize + i; if x < fsize { flash[x] &= *b; } }
-            self.dirty.push((DirtyMem::Flash, (fixed & 0xff_ffff) as usize, d.len()));
-            self.status &= !0x02;
+            self.mutate(flash, FlashOp::Program((fixed & 0xffffff) as usize,self.w_bytes(n)));
         }
-        if cmd & (1 << 24) != 0 { let a = (fixed as usize) & !0xfff; for b in flash.iter_mut().take((a + 0x1000).min(fsize)).skip(a) { *b = 0xff; } self.dirty.push((DirtyMem::Flash, a, 0x1000)); self.status &= !0x02; }      // SE
-        if cmd & (1 << 23) != 0 { let a = (fixed as usize) & !0xffff; for b in flash.iter_mut().take((a + 0x10000).min(fsize)).skip(a) { *b = 0xff; } self.dirty.push((DirtyMem::Flash, a, 0x10000)); }    // BE
-        if cmd & (1 << 22) != 0 { for b in flash.iter_mut() { *b = 0xff; } self.dirty.push((DirtyMem::Flash, 0, fsize)); }                          // CE
+        if cmd & (1 << 24) != 0 { self.mutate(flash, FlashOp::Erase(fixed as usize & !0xfff,0x1000)); }
+        if cmd & (1 << 23) != 0 { self.mutate(flash, FlashOp::Erase(fixed as usize & !0xffff,0x10000)); }
+        if cmd & (1 << 22) != 0 { self.mutate(flash, FlashOp::Erase(0,fsize)); }
     }
 
     /// A user command to the octal flash on CS0 (Macronix MX25UM25645G datasheet, command set;

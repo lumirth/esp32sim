@@ -57,6 +57,7 @@ struct Program<const N: usize> {
     cmd: [u32; N],
     /// C6 supplies its PCR divider in the S3/C3 CLK_CONF layout.
     external_clock_config: Option<u32>,
+    reference: Option<(u64,u64)>,
 }
 
 impl I2c { pub fn new() -> Self { Self::with_slots() } }
@@ -66,7 +67,7 @@ impl I2c<16> { pub fn new_classic() -> Self { Self::with_slots() } }
 macro_rules! i2c_impl { ($n:literal) => {
 impl I2c<$n> {
     fn with_slots() -> Self {
-        I2c { regs: RegRam::new(), tx: VecDeque::new(), rx: VecDeque::new(), int_raw: 0, int_ena: 0, program: Box::new(Program { cmd: [0; $n], external_clock_config: None }),
+        I2c { regs: RegRam::new(), tx: VecDeque::new(), rx: VecDeque::new(), int_raw: 0, int_ena: 0, program: Box::new(Program { cmd: [0; $n], external_clock_config: None, reference: None }),
               devices: Vec::new(), cur: Vec::new(), remaining: None, pins: None, expect_addr: false, nack: false, log: false, transactions: 0,
               command_index: 0, byte_index: 0 }
     }
@@ -163,14 +164,18 @@ impl I2c<$n> {
     // C6 uses PCR instead. clk_tree_defs.h:39 (C6:47) gives nominal 17.5 MHz
     // RC_FAST; XTAL is modeled at 40 MHz and APB at 80 MHz. IDF 4.4 uses a
     // nominal 20 MHz RC clock; this model does not reproduce oscillator calibration.
+    pub fn reference_clock(&mut self, reference: u64, rc_fast: u64) {
+        self.program.reference = Some((reference,rc_fast.max(1)));
+    }
     fn clock_ticks(&self, cycles: u64) -> u64 {
         let c = self.program.external_clock_config.unwrap_or_else(|| self.regs.read(0x54));
         let a = u64::from((c >> 8) & 63);
         let b = u64::from((c >> 14) & 63);
         let denominator = a.max(1);
         let divisor = (u64::from(c & 255) + 1) * denominator + if a > 0 { b } else { 0 };
-        let hz = if c & (1 << 20) != 0 { 17_500_000 } else { 40_000_000 };
-        (cycles * divisor * 80_000_000).div_ceil(hz * denominator).max(1)
+        let (reference,rc_fast) = self.program.reference.unwrap_or((80_000_000,17_500_000));
+        let hz = if c & (1 << 20) != 0 { rc_fast } else { 40_000_000 };
+        (cycles * divisor * reference).div_ceil(hz * denominator).max(1)
     }
 
     // Inferred byte/ACK timing, not measured on hardware. IDF v5.5.4
@@ -282,7 +287,7 @@ impl Device for I2c<$n> {
     fn read(&mut self, off: u32) -> u32 { I2c::<$n>::read(self, off) }
     fn write(&mut self, off: u32, v: u32) -> WriteEffect { I2c::<$n>::write(self, off, v); WriteEffect::NONE }
     fn irq_sources(&self) -> u64 { self.irq() as u64 }
-    fn clock(&self) -> Option<ClockDomain> { self.is_active().then_some(ClockDomain::Apb) }
+    fn clock(&self) -> Option<ClockDomain> { self.is_active().then(|| if self.program.reference.is_some() { ClockDomain::Cpu } else { ClockDomain::Apb }) }
     fn tick(&mut self, ticks: u64) { self.advance(ticks); }
     fn has_deadline(&self) -> bool { self.is_active() }
     fn next_deadline(&self) -> Option<u64> { self.remaining }

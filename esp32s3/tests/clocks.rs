@@ -123,3 +123,72 @@ fn watchdog_pause_is_a_register_choice() {
         assert_eq!(b.periph.rtc.sw_reset,!pause);
     }
 }
+
+#[test]
+fn gpio_wake_requires_the_selected_level_and_minimum() {
+    use esp_soc::SocBus as _;
+    for active in [true,false] {
+        let mut b = chip();
+        b.gpio_set_input(11,!active);
+        b.write32(0x60004074+4*11,1<<10 | (4+u32::from(active))<<7).unwrap();
+        b.write32(RTC+0x2c,136<<8).unwrap();
+        b.write32(RTC+0x3c,4<<15).unwrap();
+        b.write32(RTC+0x18,1<<31).unwrap();
+        assert_eq!(b.advance_light_sleep(120000,false),0);
+        b.gpio_set_input(11,active);
+        assert_eq!(b.advance_light_sleep(239999,false),0);
+        assert_eq!(b.advance_light_sleep(480000,false),4);
+        assert_eq!(b.cycles,240000);
+    }
+}
+
+#[test]
+fn cache_and_shared_bus_deadline_sensitivity() {
+    use esp32s3::approximate_cache::CacheConfig;
+    for fill in [64,128] {
+        for shared in [false,true] {
+            let mut b = SocBus::new(65536,65536,[0;6]);
+            b.enable_clocks(Default::default());
+            b.write32(SYS+0x60,1<<10).unwrap();
+            b.enable_approximate_cache(CacheConfig { line_bytes:32,fill_cycles:fill,..Default::default() });
+            b.set_approximate_cache_contention(shared);
+            b.write32(0x600c5000,0).unwrap();
+            b.write32(0x600c5004,1<<15).unwrap();
+            b.begin_timing_batch(0,0);
+            b.read32(0x3c000000).unwrap();
+            assert_eq!(b.take_timing_penalty(),fill);
+            b.read32(0x3c00001c).unwrap();
+            assert_eq!(b.take_timing_penalty(),0);
+            b.begin_timing_batch(1,0);
+            b.read32(0x3c010000).unwrap();
+            let cost = b.take_timing_penalty();
+            assert_eq!(cost,if shared { 2*fill } else { fill });
+            // A one-microsecond budget at 80 MHz survives only the optimistic combination.
+            assert_eq!(cost<=80, !shared && fill==64);
+        }
+    }
+}
+
+#[test]
+fn two_cores_share_wall_time_but_not_ccount() {
+    for second in [false,true] {
+        for cpi in [1,2] {
+            let mut m = esp32s3::machine([0;6]);
+            m.bus.enable_clocks(Default::default());
+            m.bus.write32(SYS+0x60,1<<10).unwrap();
+            m.quantum = 1;
+            for pc in [0x40380000,0x40000400] { m.bus.load_bytes(pc,&[6,255,255]).unwrap(); }
+            m.cores[0].pc = 0x40380000;
+            m.bus.write32(SYS,u32::from(second)<<1).unwrap();
+            m.set_approximate_jit_timing(cpi,1).unwrap();
+            assert!(matches!(m.run(64), Stop::MaxInsns));
+            for (i,core) in m.cores.iter().enumerate() {
+                let n = if second || i == 0 { 64 } else { 0 };
+                assert_eq!(core.insn_count,n);
+                assert_eq!(core.ccount,n as u32*cpi);
+            }
+            assert_eq!(m.bus.cycles,64*3*u64::from(cpi));
+            assert_eq!(m.bus.cycles<=240,cpi==1);
+        }
+    }
+}

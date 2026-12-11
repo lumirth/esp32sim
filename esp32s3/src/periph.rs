@@ -406,6 +406,8 @@ impl Peripherals {
         self.clock.rates = Some(Box::new(Rates::new(inputs)));
         // efuse_reg.h RD_REPEAT_DATA1.WDT_DELAY_SEL
         self.rtc.wdt_stage0_shift = 1 + ((self.efuse.ram.read(0x34) >> 16) & 3) as u8;
+        // S3 I2C sources are XTAL or RC_FAST. Upstream's 80 MHz units assume constant APB.
+        for i2c in &mut self.i2c { i2c.reference_clock(CPU_HZ,u64::from(inputs.rc_fast)); }
         self.usb.full_speed(CPU_HZ);
         for group in &mut self.timg { group.independent_xtal = true; }
         self.refresh_clocks();
@@ -459,7 +461,7 @@ impl Peripherals {
         let otg = self.usb_phy_to_otg();
         let wrap = self.misc.generic.get(&0x39).map_or(0, |r| r.read(0));
         self.usb_otg.set_phy(otg && wrap & (1 << 2) == 0);
-        self.usb.connected = self.serial_host_present && !otg;
+        self.usb.host_present(self.serial_host_present && !otg);
     }
 
     /// A GPIO matrix input signal's level: the pin IN_SEL names, or the constant inputs 0x38

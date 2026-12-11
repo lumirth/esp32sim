@@ -175,8 +175,10 @@ impl crate::bus::SocBus {
     pub fn advance_light_sleep(&mut self, until: u64, single_edge: bool) -> u32 {
         use esp_periph::Device as _;
         self.flush_ticks();
+        if !self.periph.rtc.light_sleep_requested() { return 0; }
+        let power_down = self.periph.rtc.ram.read(0x7c) & (1<<21) != 0;
+        if power_down { self.flash_power(false); }
         let rtc = &mut self.periph.rtc;
-        if !rtc.light_sleep_requested() { return 0; }
         let r = self.periph.clock.rates.as_mut().expect("enable_clocks before advancing RTC light sleep");
         let enables = rtc.ram.read(0x3c) >> 15;
         let high = rtc.ram.read(8);
@@ -190,14 +192,39 @@ impl crate::bus::SocBus {
         let start = *r.sleep_start.get_or_insert(rtc.slow_ticks);
         let minimum = start + u64::from(rtc.ram.read(0x2c) >> 8 & 255);
         let target = if gpio { minimum } else if armed { alarm.max(minimum) } else { u64::MAX };
-        let edges = target.saturating_sub(rtc.slow_ticks);
+        let edges = target.saturating_sub(rtc.slow_ticks).min(rtc.sleep_watchdog_edges());
+        let until = until.min(self.board.next_deadline().unwrap_or(u64::MAX));
         let delta = until.saturating_sub(self.cycles).min(r.until_slow(if single_edge { edges.min(1) } else { edges }));
         self.cycles += delta;
         self.board.advance_to(self.cycles);
         rtc.tick(r.slow(delta));
-        if rtc.slow_ticks < minimum { return 0; }
+        if self.board.take_reset_request() {
+            rtc.sw_reset = true;
+            rtc.reset_cause = 1;
+        }
+        if rtc.sw_reset {
+            rtc.ram.write(0x18,rtc.ram.read(0x18) & !(1<<31));
+            r.sleep_start = None;
+            self.finish_flash();
+            if power_down { self.flash_power(true); }
+            return 0;
+        }
         let cause = u32::from(armed && rtc.slow_ticks >= alarm) << 3 | u32::from(gpio) << 2;
-        if rtc.wake_light_sleep(cause) { r.sleep_start = None; return cause; }
-        0
+        let woke = rtc.slow_ticks >= minimum && rtc.wake_light_sleep(cause);
+        if woke { r.sleep_start = None; }
+        self.finish_flash();
+        if woke && power_down { self.flash_power(true); }
+        if woke { cause } else { 0 }
+    }
+}
+
+impl Rates {
+    // APB phase at the last peripheral flush. XTAL is independent of DFS.
+    pub fn spi_edges(&self, xtal: bool, start: u64, delta: u64) -> u64 {
+        if xtal { (start+delta)/6 - start/6 } else { (self.apb_frac + delta*self.apb_hz)/CPU_HZ }
+    }
+    pub fn spi_wait(&self, xtal: bool, now: u64, edges: u64) -> u64 {
+        if xtal { (6*edges).saturating_sub(now%6) }
+        else { (edges*CPU_HZ).saturating_sub(self.apb_frac).div_ceil(self.apb_hz) }
     }
 }

@@ -130,6 +130,8 @@ pub trait BoardModel {
     fn next_deadline(&self) -> Option<VirtualCycle> { None }
     /// Advance monotonically through every board transition due by `cycle`.
     fn advance_to(&mut self, _cycle: VirtualCycle) {}
+    /// Consume a board-driven reset (for example an external power supervisor).
+    fn take_reset_request(&mut self) -> bool { false }
     /// Host GPIO drives to release after advancing the board.
     fn released_inputs(&mut self) -> Vec<u8> { Vec::new() }
     /// GPIO edges due by the last advance, including synchronous output responses.

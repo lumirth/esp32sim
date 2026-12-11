@@ -37,6 +37,18 @@ struct DeepSleepRegs { dig_pwc: u32, wakeup_cause: u32 }
 impl RtcCntl {
     pub fn preset_after_bootloader(&mut self) { self.ram.write(0xc0, 0xFFD7_0028); self.ram.write(0xc4, 0xFF0F_00F0); }
     fn request_reset(&mut self, cause: u32) { if !self.sw_reset { self.sw_reset = true; self.reset_cause = cause; } }
+    /// Limit sleep jumps to the next enabled watchdog stage.
+    pub fn sleep_watchdog_edges(&self) -> u64 {
+        let conf = self.ram.read(self.wdt_base);
+        if conf & ((1<<31) | (1<<9)) != 1<<31 { return u64::MAX; }
+        for stage in self.wdt_stage..4 {
+            if (conf >> (28 - 3*stage) & 7) == 0 { continue; }
+            let n = u64::from(self.ram.read(self.wdt_base + 4 + 4*stage as u32));
+            let ticks = if stage == 0 { n << self.wdt_stage0_shift.min(4) } else { n };
+            return ticks.saturating_sub(self.wdt_count).max(1);
+        }
+        u64::MAX
+    }
     /// Advance the watchdog by RTC slow-clock ticks.
     pub fn wdt_tick(&mut self, ticks: u64) {
         let conf0 = self.ram.read(self.wdt_base);

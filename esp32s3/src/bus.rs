@@ -3,6 +3,8 @@
 use crate::periph::{Peripherals, PERIPH_BASE, PERIPH_END};
 use crate::board::Board;
 mod dma;
+mod flash;
+pub use flash::FlashTiming;
 pub use dma::{DmaDescriptorFault, DmaDescriptorWord};
 use dma::Spi2DmaCompletion;
 #[cfg(test)]
@@ -42,7 +44,7 @@ const _: () = {
 };
 
 /// Contents of a flash range immediately after one guest SPI1 program or erase.
-/// The current controller completes commands synchronously. Image loading and PSRAM are excluded.
+/// Reported only on completion. Image loading and PSRAM are excluded.
 pub struct FlashWrite { pub offset: usize, pub bytes: Vec<u8> }
 
 pub struct SocBus {
@@ -55,6 +57,7 @@ pub struct SocBus {
     pub flash: Vec<u8>,
     /// Set to Some(Vec::new()) to record command boundaries. Take the log when done.
     pub flash_log: Option<Vec<FlashWrite>>,
+    pub(crate) die: flash::Die,
     pub psram: Vec<u8>,
     pub mmu: [u32; MMU_ENTRIES],
     pub periph: Peripherals,
@@ -67,7 +70,11 @@ pub struct SocBus {
     pub spi2_timing: bool,
     spi2_scheduled: Option<(u64, Spi2DmaCompletion)>,
     spi2_pins: Option<esp_soc::board::SpiPins>,
-    /// SPI3's DMA descriptor fault and routes, as SPI2's above (no wire timing).
+    spi3_remaining: u64,
+    spi3_fetch_cost: u32,
+    spi3_fetch_left: u64,
+    spi3_dma: Option<Spi2DmaCompletion>,
+    /// SPI3's DMA descriptor fault and routes.
     pub spi3_dma_fault: Option<DmaDescriptorFault>,
     spi3_pins: Option<esp_soc::board::SpiPins>,
     /// set by any peripheral write: interrupt lines must be re-evaluated before the next instruction
@@ -186,16 +193,16 @@ static BUS_EPOCHS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 const UART_FIFOS: [u32; 3] = [0x6000_0000, 0x6001_0000, 0x6002_e000];
 
 impl SocBus {
-    pub(crate) fn cancel_spi2_timing(&mut self) { self.spi2_scheduled = None; self.spi2_pins = None; self.spi3_pins = None; }
+    pub(crate) fn cancel_spi2_timing(&mut self) { self.spi2_scheduled = None; self.spi2_pins = None; self.spi3_pins = None; self.spi3_remaining = 0; self.spi3_fetch_left = 0; self.spi3_dma = None; }
 
     pub fn new(flash_size: usize, psram_size: usize, mac: [u8; 6]) -> Self { Self::with_sizes(flash_size, psram_size, mac) }
     pub fn with_sizes(flash_size: usize, psram_size: usize, mac: [u8; 6]) -> Self {
         let bus_uninit = SocBus {
             ble: Default::default(),
             sram: vec![0; SRAM_SIZE], irom: vec![0; (IROM_MASK_HIGH - IROM_MASK_LOW) as usize], drom: vec![0; (DROM_MASK_HIGH - DROM_MASK_LOW) as usize],
-            rtc_fast: vec![0; 8192], rtc_slow: vec![0; 8192], flash: vec![0xff; flash_size], flash_log: None, psram: vec![0; psram_size],
+            rtc_fast: vec![0; 8192], rtc_slow: vec![0; 8192], flash: vec![0xff; flash_size], flash_log: None, die: Default::default(), psram: vec![0; psram_size],
             mmu: [MMU_INVALID; MMU_ENTRIES], periph: Peripherals::new(mac), board: Box::new(crate::board::Atech14::new()), uart_pins: false, cycles: 0, last_fault: None, spi2_dma_fault: None, irq_dirty: false, ena_latency: Default::default(), gpio_events: None, debug: Default::default(), board_edges: true,
-            spi2_timing: false, spi2_scheduled: None, spi2_pins: None, spi3_dma_fault: None, spi3_pins: None,
+            spi2_timing: false, spi2_scheduled: None, spi2_pins: None, spi3_remaining: 0, spi3_fetch_cost: 0, spi3_fetch_left: 0, spi3_dma: None, spi3_dma_fault: None, spi3_pins: None,
             tlb: vec![TlbEntry::EMPTY; TLB_SIZE], page_ver: Vec::new(), ver_base: [0; 7], flash_epoch: BUS_EPOCHS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 32, code_blk: Vec::new(), tick_pending: 0, tick_budget: 0, defer_mmio: false, mmio_deferred: false, vq_violations: 0,
             approximate_cache: None, approximate_cache_pending: 0, approximate_cache_fast_internal: false, approximate_cache_inline: false,
             approximate_cache_yield_miss: false, usb_host: false,
@@ -438,6 +445,8 @@ impl SocBus {
                 if entry & MMU_INVALID != 0 { return None; }
                 let off = (entry & 0x3fff) as usize * PAGE as usize;
                 let (src, w) = if entry & MMU_SPIRAM != 0 { (SRC_PSRAM, true) } else { (SRC_FLASH, false) };
+                // Conservative cold-access check. No external fills during WIP or power-up.
+                if src == SRC_FLASH && !self.flash_available() { return None; }
                 if off + PAGE as usize > self.buf(src).len() { return None; }
                 TlbEntry { lo: page, hi: page + 0x10000, base: std::ptr::null_mut(), off: off as u32, vbase: 0, src: src as u32, writable: w as u16, code: 1, #[cfg(target_arch = "wasm32")] span: 0 }
             }
@@ -507,6 +516,7 @@ impl SocBus {
         }
         self.vq_backstop(addr);
         self.flush_ticks();                                         // registers must show exact time
+        if addr == 0x6000_202c && self.cycles < self.die.power_ready { return 0xff; }
         // IDF v5.5.4 components/soc/esp32s3/register/soc/gpio_reg.h: GPIO_IN/IN1.
         if self.board_edges && matches!(addr & !3, 0x6000_403c | 0x6000_4040) {
             self.irq_dirty |= esp_soc::gpio::deliver_board_inputs(&mut *self.board, &mut self.periph.gpio, &mut self.gpio_events, self.cycles);
@@ -585,13 +595,37 @@ impl SocBus {
         if a == PERIPH_BASE + 0x24_000 && v & (1 << 24) != 0 && !self.periph.spi2.has_pending_transfer() {
             self.spi2_pins = self.board.uses_spi_pins().then(|| self.periph.spi2_pins());
         }
-        if a == PERIPH_BASE + 0x25_000 && v & (1 << 24) != 0 && !self.periph.spi3.has_pending_transfer() {
+        if a & !0xfff == 0x60025000 && self.periph.clock.rates.is_some() && self.periph.system.read(0x20) & (1<<16) != 0 { return; }
+        let start_spi3 = a == PERIPH_BASE + 0x25_000 && v & (1 << 24) != 0 &&
+            !self.periph.spi3.has_pending_transfer() && self.periph.spi3.dma_tx_pending.is_none();
+        if start_spi3 {
             self.spi3_pins = self.board.uses_spi_pins().then(|| self.periph.spi3_pins());
         }
         self.periph.write32(a, v);
+        if self.periph.clock.rates.is_some() {
+            if start_spi3 {
+                self.spi3_remaining = self.periph.spi3.wire_source_cycles();
+                self.spi3_fetch_left = if self.periph.spi3.dma_tx_pending.is_some() { self.spi3_fetch_cost.into() } else { 0 };
+            }
+            if a == 0x600c0020 && v & (1<<16) != 0 {
+                self.spi3_dma = None;
+                self.spi3_remaining = 0; self.spi3_fetch_left = 0;
+                self.spi3_pins = None;
+                self.periph.spi3 = esp_periph::gpspi::GpSpi::with_host(3).diverting_dma_rx();
+            }
+            if let Some(dma) = &self.spi3_dma {
+                let base = 0x6003f000 + dma.channel as u32 * crate::periph::GDMA_CH_STRIDE;
+                if (a == base+0x60 && v&1 != 0) || (a == base+0x80 && v & (3<<21) != 0) {
+                    self.periph.spi3.abort_transfer();
+                    self.spi3_dma = None;
+                    self.spi3_remaining = 0; self.spi3_fetch_left = 0;
+                    self.spi3_pins = None;
+                }
+            }
+        }
         // Only an SDMMC register write starts a command, only a USB-OTG one can make the cable's work due.
         if matches!(a >> 12, 0x60028 | 0x60080) && (self.periph.sdmmc.pending() || self.periph.usb_otg.pending()) { self.run_dma_hosts(); }
-        if matches!(a & !0xfff, 0x6000_4000 | 0x6000_9000) && self.board.uses_gpio_waveform() {
+        if matches!(a & !0xfff, 0x6000_4000 | 0x6000_9000) && (self.board.uses_gpio_waveform() || self.periph.clock.rates.is_some()) {
             self.board.gpio_waveform_at(self.cycles, esp_soc::pins::ChipPins::S3.routes(&self.periph.gpio, &self.periph.io_mux));
         }
         if old_gpio_out != self.periph.gpio.out || old_gpio_enable != self.periph.gpio.enable {
@@ -624,22 +658,25 @@ impl SocBus {
         }
         if self.periph.spi_exec {
             self.periph.spi_exec = false;
-            self.periph.spi1.execute(&mut self.flash, &mut self.psram);
-            for (mem, off, len) in std::mem::take(&mut self.periph.spi1.dirty) {
-                use crate::periph::DirtyMem;
-                let src = match mem {
-                    DirtyMem::Flash => {
-                        // SpiMem reports the requested span even when only a prefix fits.
-                        if let Some(log) = &mut self.flash_log {
-                            let end = off.saturating_add(len).min(self.flash.len());
-                            if off < end { log.push(FlashWrite { offset: off, bytes: self.flash[off..end].to_vec() }); }
-                        }
-                        SRC_FLASH
+            self.issue_flash_command();
+        }
+    }
+
+    fn publish_writes(&mut self) {
+        for (mem, off, len) in std::mem::take(&mut self.periph.spi1.dirty) {
+            use crate::periph::DirtyMem;
+            let src = match mem {
+                DirtyMem::Flash => {
+                    // SpiMem reports the requested span even when only a prefix fits.
+                    if let Some(log) = &mut self.flash_log {
+                        let end = off.saturating_add(len).min(self.flash.len());
+                        if off < end { log.push(FlashWrite { offset: off, bytes: self.flash[off..end].to_vec() }); }
                     }
-                    DirtyMem::Psram => SRC_PSRAM,
-                };
-                self.note_written(src, off, len);
-            }
+                    SRC_FLASH
+                }
+                DirtyMem::Psram => SRC_PSRAM,
+            };
+            self.note_written(src, off, len);
         }
     }
 
@@ -943,6 +980,7 @@ impl SocBus {
     fn advance_reference(&mut self, cycles: u32) -> u32 {
         self.cycles += cycles as u64;
         self.tick_pending += cycles;
+        if self.cycles >= self.die.done { self.finish_flash(); }
         let due = self.ena_latency.tick(cycles as u64);
         if due { self.irq_dirty = true; }
         if self.tick_pending < self.tick_budget { return u32::from(due); }
@@ -975,6 +1013,11 @@ impl SocBus {
     pub fn refresh_tick_budget(&mut self) {
         let cap = if self.cadence_active() { MAX_TICK_DEFER } else { QUIET_TICK_DEFER };
         let mut budget = self.periph.cycles_until_timer().clamp(1, cap);
+        if let Some(xtal) = self.shifting_spi3() {
+            let r = self.periph.clock.rates.as_ref().unwrap();
+            budget = budget.min(r.spi_wait(xtal, self.periph.clock_cycles(), if self.spi3_fetch_left != 0 { self.spi3_fetch_left } else { self.spi3_remaining }).clamp(1, u64::from(cap)) as u32);
+        }
+        if let Some(t) = self.periph.usb.until_frame() { budget = budget.min(t as u32); }
         if let Some((deadline, _)) = &self.spi2_scheduled {
             let until = u64::from(self.tick_pending).saturating_add(deadline.saturating_sub(self.cycles));
             budget = budget.min(until.clamp(1, u64::from(MAX_TICK_DEFER)) as u32);
@@ -1026,9 +1069,31 @@ impl SocBus {
         if c != 0 { self.tick_impl(c); }
     }
 
+    // ESP-IDF 5.5.1 spi_reg.h CLK_GATE, hal/spi_ll.h spi_ll_set_clk_source,
+    // system_reg.h SPI3_CLK_EN. Retain remaining edges across gates and APB changes.
+    /// Sensitivity input in SPI source clocks. The whole DMA payload is sampled
+    /// once after this delay. Zero is the optimistic no-arbitration case.
+    pub fn set_spi3_dma_fetch_cost(&mut self, clocks: u32) { self.spi3_fetch_cost = clocks; }
+    fn shifting_spi3(&self) -> Option<bool> {
+        if self.spi3_remaining == 0 || self.periph.system.read(0x18) & (1<<16) == 0 { return None; }
+        let gate = self.periph.spi3.read(0xe8);
+        (gate & 2 != 0).then_some(gate & 4 == 0)
+    }
+
     fn tick_impl(&mut self, cycles: u32) -> u32 {
+        if let Some(xtal) = self.shifting_spi3() {
+            let edges = self.periph.clock.rates.as_ref().unwrap().spi_edges(xtal, self.periph.clock_cycles(), u64::from(cycles));
+            let fetched = self.spi3_fetch_left.min(edges);
+            self.spi3_fetch_left -= fetched;
+            self.spi3_remaining = self.spi3_remaining.saturating_sub(edges-fetched);
+        }
         // Board time advances before peripheral callbacks; inputs are delivered after them.
-        if self.board_edges { self.board.advance_to(self.cycles); }
+        if self.board_edges {
+            self.board.advance_to(self.cycles);
+            if self.periph.clock.rates.is_some() && self.board.take_reset_request() {
+                esp_soc::SocBus::request_reset(self,1);
+            }
+        }
         // Reads may flush before the periodic backstop. Refresh for either edge
         // of a clocked source, without breaking every block that polls MMIO.
         self.irq_dirty |= self.periph.tick(cycles as u64);
@@ -1102,8 +1167,9 @@ impl SocBus {
     /// The OTG host has its own link and cable requests.
     pub fn set_usb_serial_host(&mut self, present: bool) {
         self.expire_tick_budget();
+        self.irq_dirty = true;
         self.periph.serial_host_present = present;
-        self.periph.usb.connected = present && !self.periph.usb_phy_to_otg();
+        self.periph.usb.host_present(present && !self.periph.usb_phy_to_otg());
     }
     /// Every routed pin of a completed transmitter receives its frame (mirrored strips).
     #[cold]

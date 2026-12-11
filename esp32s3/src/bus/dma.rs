@@ -103,10 +103,16 @@ impl SocBus {
     }
 
     /// SPI3's DMA data phase, through the GDMA OUT channel of trigger 1
-    /// (SOC_GDMA_TRIG_PERIPH_SPI3). Always committed at once: the experimental wire timing
-    /// (`spi2_timing`) is SPI2's only.
+    /// (SOC_GDMA_TRIG_PERIPH_SPI3). Keep writeback and DONE pending through the last edge.
     #[inline(always)]
-    pub(super) fn complete_spi3_dma(&mut self) { if self.periph.spi3.dma_tx_pending.is_some() { self.complete_gpspi_dma(3); } }
+    pub(super) fn complete_spi3_dma(&mut self) {
+        if self.spi3_dma.is_some() {
+            if self.spi3_remaining == 0 { let dma = self.spi3_dma.take().unwrap(); self.commit_spi2_dma(dma); }
+        } else if self.spi3_fetch_left == 0 && self.periph.spi3.dma_tx_pending.is_some() {
+            self.complete_gpspi_dma(3);
+            if !self.periph.spi3.has_pending_transfer() { self.spi3_remaining = 0; }
+        }
+    }
 
     #[inline(never)]
     fn complete_gpspi_dma(&mut self, host: u8) {
@@ -125,7 +131,10 @@ impl SocBus {
         }
         match self.spi2_dma_completion(host) {
             Ok(Some(completion)) => {
-                if host == 2 && self.spi2_timing {
+                if host == 3 && self.spi3_remaining != 0 {
+                    self.spi3_dma = Some(completion);
+                    self.irq_dirty = true;
+                } else if host == 2 && self.spi2_timing {
                     // Rough wire-time floor, assuming the normal 80 MHz SPI source.
                     // Payload is snapshotted at submission; no progressive SRAM reads yet.
                     let cycles = self.periph.spi2.wire_source_cycles() * (crate::periph::CPU_HZ / 80_000_000);
@@ -183,7 +192,7 @@ impl SocBus {
     pub(super) fn deliver_spi2_transfer(&mut self) { if self.periph.spi2.has_pending_transfer() { self.deliver_gpspi_transfer(2); } }
     /// The same for SPI3 (the board's `host` 3).
     #[inline(always)]
-    pub(super) fn deliver_spi3_transfer(&mut self) { if self.periph.spi3.has_pending_transfer() { self.deliver_gpspi_transfer(3); } }
+    pub(super) fn deliver_spi3_transfer(&mut self) { if self.spi3_remaining == 0 && self.periph.spi3.has_pending_transfer() { self.deliver_gpspi_transfer(3); } }
 
     #[inline(never)]
     fn deliver_gpspi_transfer(&mut self, host: u8) {
