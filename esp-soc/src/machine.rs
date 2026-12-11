@@ -643,16 +643,30 @@ impl<S: Soc> Machine<S> {
     /// `quantum - 1` steps, but the cycle ceiling cuts the final round short.
     /// The modeled path schedules one priced event at a time.
     pub fn run(&mut self, max_insns: u64) -> Stop {
+        self.run_inner(max_insns, |_| false)
+    }
+
+    /// Run the native scheduler until a persistent bus condition needs host service.
+    /// Returns Halted at a scheduling boundary, before starting another round. Unlike
+    /// run_until_cycle this schedules both cores. No instruction cost model is applied.
+    pub fn run_until(&mut self, max_insns: u64, pause: impl Fn(&S::Bus) -> bool) -> Stop {
+        if self.has_timing_model() {
+            return Stop::CostModelLifecycle { kind: LifecycleKind::Attach, reason: "run_until requires unmodeled execution".into() };
+        }
+        self.run_inner(max_insns, pause)
+    }
+
+    fn run_inner(&mut self, max_insns: u64, pause: impl Fn(&S::Bus) -> bool) -> Stop {
         self.web_poll_input();
         self.refresh_irq();
         if self.bus.board_ref().uses_gpio_waveform() {
             if self.has_timing_model() { return Stop::CostModelLifecycle { kind: LifecycleKind::Attach, reason: GPIO_WAVEFORM_TIMING_ERROR.into() }; }
             let quantum = std::mem::replace(&mut self.quantum, 1);
-            let stop = self.run_unmodeled::<false>(max_insns);
+            let stop = self.run_unmodeled::<false>(max_insns, pause);
             self.quantum = quantum;
             return stop;
         }
-        if self.cost.is_some() { self.run_modeled(max_insns) } else if self.approximate_jit_frontiers { self.run_approximate_jit_frontiers(max_insns) } else if self.approximate_jit_timing.is_some() { self.run_unmodeled::<true>(max_insns) } else { self.run_unmodeled::<false>(max_insns) }
+        if self.cost.is_some() { self.run_modeled(max_insns) } else if self.approximate_jit_frontiers { self.run_approximate_jit_frontiers(max_insns) } else if self.approximate_jit_timing.is_some() { self.run_unmodeled::<true>(max_insns, pause) } else { self.run_unmodeled::<false>(max_insns, pause) }
     }
 
     /// The complete unmodelled core-0 quantum a browser-side straight-line block may retire at
@@ -693,7 +707,7 @@ impl<S: Soc> Machine<S> {
         None
     }
 
-    fn run_unmodeled<const APPROXIMATE: bool>(&mut self, max_insns: u64) -> Stop {
+    fn run_unmodeled<const APPROXIMATE: bool>(&mut self, max_insns: u64, pause: impl Fn(&S::Bus) -> bool) -> Stop {
         assert!(self.quantum != 0, "scheduling quantum must be nonzero");
         let (cpi, max_quantum) = if APPROXIMATE { self.approximate_jit_timing.unwrap() } else { (1, self.quantum as u32) };
         self.stub_bloom = self.stubs.keys().chain(S::function_hooks(&self.bus)).fold(0, |m, &pc| m | pc_bit(pc));
@@ -720,7 +734,7 @@ impl<S: Soc> Machine<S> {
             self.apply_script_events();
             self.refresh_irq();
             if self.bus.sw_reset() { self.drain_console(); return Stop::SwReset; }
-            if self.bus.cycles() >= self.max_cycles { self.drain_console(); return Stop::Halted; }
+            if self.bus.cycles() >= self.max_cycles || pause(&self.bus) { self.drain_console(); return Stop::Halted; }
             for (i, state) in on.iter_mut().enumerate().take(S::CORES).skip(1) {
                 *state = match S::core_state(&self.bus, i) {
                     CoreState::Reset => { self.core_held[i] = true; false }

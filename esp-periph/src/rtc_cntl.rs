@@ -72,6 +72,10 @@ impl RtcCntl {
         match off {
             0x10 => self.time_latch as u32, 0x14 => (self.time_latch >> 32) as u32,
             0xc => self.ram.read(off) | (1 << 30),  // TIME_UPDATE: valid
+            // ESP-IDF 5.5.1 soc/{esp32s3,esp32c3}/register/soc/rtc_cntl_reg.h:
+            // INT_ENA, INT_RAW, INT_ST, INT_CLR. The classic chip has its own layout.
+            0x48 if self.deep_sleep_regs.is_some() => self.ram.read(0x40) & self.ram.read(0x44),
+            0x4c if self.deep_sleep_regs.is_some() => 0,
             0x1fc => 0x2007270,
             0x850 => (self.ram.read(off) & !0x1ff) | (1 << 8) | 0x80,   // SENS_SAR_TSENS_CTRL (SENS block at +0x800): TSENS_READY, raw ~ room temperature
             _ => self.ram.read(off),
@@ -83,6 +87,8 @@ impl RtcCntl {
             0x0 => { if v & (1 << 31) != 0 { self.request_reset(RST_SW_SYS); } else if v & (1 << 5) != 0 { self.request_reset(RST_SW_CPU); } self.ram.write(off, v & !((1 << 31) | (1 << 5))); }   // OPTIONS0.SW_SYS_RST / SW_PROCPU_RST
             0xc => { if v & (1 << 31) != 0 { self.time_latch = self.slow_ticks; } self.ram.write(off, v); }
             0x18 if self.deep_sleep_regs.is_some() => { self.ram.write(off, v); if v & (1 << 31) != 0 { self.enter_deep_sleep(); } }
+            0x44 | 0x48 if self.deep_sleep_regs.is_some() => {}   // RAW and ST are read-only
+            0x4c if self.deep_sleep_regs.is_some() => self.ram.write(0x44, self.ram.read(0x44) & !v),
             0x80c | 0x830 if self.sens_adc => self.sens_meas(off, v),
             _ if off == wdt + 0x18 => { self.wdt_unlocked = v == 0x50D8_3AA1; self.ram.write(off, v); }
             _ if (wdt..=wdt + 0x10).contains(&off) => { if self.wdt_unlocked { if off == wdt && (v ^ self.ram.read(wdt)) & (1 << 31) != 0 { self.wdt_count = 0; self.wdt_stage = 0; } self.ram.write(off, v); } }
@@ -99,9 +105,26 @@ impl RtcCntl {
 /// (rtc_sleep.c:224-232 on the S3, :211-221 on the C3). Only the RTC timer wakes the chip here.
 /// Entry is synchronous at SLEEP_EN; analog sequencing and delays are not simulated.
 impl RtcCntl {
+    /// S3/C3 light sleep requests can be serviced by a host between scheduler rounds.
+    /// STATE0.SLEEP_EN and SLP_WAKEUP_INT_RAW follow ESP-IDF 5.5.1 rtc_cntl_reg.h.
+    pub fn light_sleep_requested(&self) -> bool {
+        self.deep_sleep_regs.is_some() && !self.deep_sleep && self.ram.read(0x18) & (1 << 31) != 0
+    }
+
+    /// Latch enabled wake sources without resetting the chip. The host owns elapsed time.
+    pub fn wake_light_sleep(&mut self, sources: u32) -> bool {
+        let Some(regs) = self.deep_sleep_regs else { return false };
+        let cause = sources & (self.ram.read(0x3c) >> 15);
+        if cause == 0 || !self.light_sleep_requested() { return false; }
+        self.ram.write(regs.wakeup_cause, cause);
+        self.ram.write(0x18, self.ram.read(0x18) & !(1 << 31));
+        self.ram.write(0x44, self.ram.read(0x44) | 1);
+        true
+    }
+
     fn enter_deep_sleep(&mut self) {
         let Some(regs) = self.deep_sleep_regs else { return };
-        if self.ram.read(regs.dig_pwc) & (1 << 31) == 0 { return; }   // light sleep is not modelled
+        if self.ram.read(regs.dig_pwc) & (1 << 31) == 0 { return; }   // light sleep leaves the digital domain powered
         self.deep_sleep = true;
         self.timer_wake();   // an alarm already past wakes at once
     }
