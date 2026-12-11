@@ -1,3 +1,4 @@
+pub mod clocks;
 pub mod board;
 pub mod bus;
 pub mod periph;

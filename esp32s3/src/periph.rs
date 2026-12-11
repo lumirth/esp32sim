@@ -1,7 +1,8 @@
 //! ESP32-S3 peripherals. The IP shared with other chips lives in `esp-periph`; here are the
 //! S3-only blocks (interrupt matrix, WiFi MAC, GP-SPI, LCD_CAM, EXTMEM, WDEV, regi2c) and
 //! the `Peripherals` set whose one table (`ENTRIES`) drives dispatch, sources, ticks and deadlines.
-use emu_core::{ClockDomain, ClockTree};
+use emu_core::ClockDomain;
+use crate::clocks::{Clocks, Rates, Oscillators};
 use esp_periph::{GpSpi, Ledc, LedcLayout, Mcpwm};
 use esp_periph::{device_set, mmio, Device, DeviceSet, Dispatch, Misc, WriteEffect};
 use esp_periph::sdmmc::{Sdmmc, SdmmcLayout, SLOTS};
@@ -286,7 +287,7 @@ pub struct Peripherals {
     pub misc: Misc,
     /// experiment hook: ESP_EMU_FAKE_READ=addr:or[:and],... applied to register reads
     pub fake_reads: HashMap<u32, (u32, u32)>,
-    clock: ClockTree<4>,
+    pub(crate) clock: Clocks,
     pub spi_exec: bool,       // SPI1 command pending execution against the flash array
     last_status: [u32; 4],
     pub intmatrix_dirty: bool,
@@ -401,6 +402,25 @@ const PIN_CTRL_RESET: u32 = 0x27ff;
 
 impl Peripherals {
     /// CPU cycles since this peripheral set was built.
+    pub(crate) fn configure_clocks(&mut self, inputs: Oscillators) {
+        self.clock.rates = Some(Box::new(Rates::new(inputs)));
+        // efuse_reg.h RD_REPEAT_DATA1.WDT_DELAY_SEL
+        self.rtc.wdt_stage0_shift = 1 + ((self.efuse.ram.read(0x34) >> 16) & 3) as u8;
+        self.usb.full_speed(CPU_HZ);
+        for group in &mut self.timg { group.independent_xtal = true; }
+        self.refresh_clocks();
+    }
+    pub(crate) fn refresh_clocks(&mut self) {
+        if let Some(r) = &mut self.clock.rates {
+            r.configure(self.system.read(0x60), self.system.read(0x10), self.rtc.ram.read(0x74));
+        }
+    }
+    /// Actual CPU and APB rates, in Hz. Bus timestamps always use the reference frequency.
+    pub fn frequencies(&self) -> (u64,u64) {
+        self.clock.rates.as_ref().map_or((CPU_HZ, APB_HZ), |r| (r.cpu_hz, r.apb_hz))
+    }
+    /// Active reference time at 10, 40, 80, 160, 240 MHz, and other frequencies.
+    pub fn residency(&self) -> Option<[u64;6]> { self.clock.rates.as_ref().map(|r| r.residency) }
     pub(crate) fn clock_cycles(&self) -> u64 { self.clock.cycles() }
     pub fn new(mac: [u8; 6]) -> Self {
         Peripherals {
@@ -410,7 +430,7 @@ impl Peripherals {
             i2c: [crate::i2c::I2c::new(), crate::i2c::I2c::new()], lcd_cam: LcdCam::new(), spi2: GpSpi::new().diverting_dma_rx(), spi3: GpSpi::with_host(3).diverting_dma_rx(), pcnt: Pcnt::new(PcntLayout::S3), wifi: WifiMac::new(CPU_HZ), fe: FeIq { word: 0 },
             aes: Aes::new(), rsa: Rsa::new(), sha: Sha::new(), wdev: Wdev::new(), i2c_mst: I2cMst::new(), gdma: Gdma::new(), i2s0: I2s::new(CPU_HZ), i2s1: I2s::new(CPU_HZ), rmt: Rmt::new(CPU_HZ),
             io_mux: esp_periph::gpio::io_mux_at_reset(PIN_CTRL_RESET, &IO_MUX_RESET), misc: Misc::new(), fake_reads: std::env::var("ESP_EMU_FAKE_READ").ok().map(|v| v.split(',').filter_map(|e| { let mut p = e.split(':'); let a = u32::from_str_radix(p.next()?.trim_start_matches("0x"), 16).ok()?; let o = u32::from_str_radix(p.next().unwrap_or("0").trim_start_matches("0x"), 16).ok()?; let m = u32::from_str_radix(p.next().unwrap_or("ffffffff").trim_start_matches("0x"), 16).ok()?; Some((a, (o, m))) }).collect()).unwrap_or_default(),
-            clock: Self::new_clock(),
+            clock: Clocks { fixed: Self::new_clock(), rates: None },
             spi_exec: false, last_status: [0; 4], intmatrix_dirty: false,
             usb_otg: Self::new_usb_otg(), sdmmc: Box::new(Sdmmc::new(SdmmcLayout::Esp32)), sd_cycle_base: 0,
         }
@@ -503,6 +523,7 @@ impl Peripherals {
     }
 
     pub fn read32(&mut self, addr: u32) -> u32 {
+        if let Some(v) = self.clock.rates.as_ref().and_then(|r| r.read(addr)) { return v; }
         let mut v = mmio::read32(self, addr);
         if !self.fake_reads.is_empty() { if let Some(&(o, m)) = self.fake_reads.get(&addr) { v = (v & m) | o; } }
         v
@@ -525,7 +546,9 @@ impl Peripherals {
         if addr == PERIPH_BASE + 0xc0020 {
             for (group, bit) in [17, 20].iter().enumerate() { if v & (1 << bit) != 0 { self.mcpwm[group] = Mcpwm::new(160 + group as u32 * 6, 9); } }
         }
+        if self.clock.rates.as_mut().is_some_and(|r| r.write(addr, v)) { return; }
         let fx = mmio::write32(self, addr, v);
+        if matches!(addr, 0x600c0060 | 0x600c0010 | 0x60008074) { self.refresh_clocks(); }
         if matches!(addr, 0x6000_8120 | 0x6003_9000 | 0x600c_0020 | 0x600c_0024) { self.usb_sd_control(addr, v); }
         if fx.contains(WriteEffect::SPI_EXEC) { self.spi_exec = true; }
         if fx.contains(WriteEffect::INTMAP) { self.intmatrix_dirty = true; }
@@ -578,7 +601,12 @@ impl Peripherals {
     /// Advance device time by `cycles` CPU cycles (every clocked device gets its own clock's
     /// ticks), then route GPIO input edges to the pulse counters.
     pub fn tick(&mut self, cycles: u64) -> bool {
+        let start = self.clock.cycles();
         let mut irq_changed = Dispatch::tick(self, cycles);
+        if self.clock.rates.is_some() {
+            let xtal = (start + cycles) / 6 - start / 6;
+            for group in &mut self.timg { irq_changed |= group.tick_xtal(xtal); }
+        }
         if !self.gpio.input_changes.is_empty() {
             let before = self.pcnt.irq();
             self.pcnt.matrix_edges(&mut self.gpio);

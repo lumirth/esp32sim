@@ -920,6 +920,27 @@ impl Bus for SocBus {
     /// Returns 1 when interrupt inputs may have changed. Device time can advance
     /// without requesting a full interrupt-source scan.
     fn tick(&mut self, cycles: u32) -> u32 {
+        if let Some(r) = &mut self.periph.clock.rates {
+            let mut delta = r.elapsed(cycles);
+            let mut changed = 0;
+            while delta > 0 {
+                let chunk = delta.min(1 << 30) as u32;
+                changed |= self.advance_reference(chunk);
+                delta -= u64::from(chunk);
+            }
+            return changed;
+        }
+        self.advance_reference(cycles)
+    }
+}
+
+impl SocBus {
+    /// Select physical inputs before boot. Default machines keep upstream's fixed clock.
+    pub fn enable_clocks(&mut self, inputs: crate::clocks::Oscillators) {
+        self.expire_tick_budget();
+        self.periph.configure_clocks(inputs);
+    }
+    fn advance_reference(&mut self, cycles: u32) -> u32 {
         self.cycles += cycles as u64;
         self.tick_pending += cycles;
         let due = self.ena_latency.tick(cycles as u64);

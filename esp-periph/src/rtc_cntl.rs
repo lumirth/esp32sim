@@ -15,7 +15,7 @@ pub fn reset_cause_name(c: u32) -> &'static str {
 /// WDTCONFIG0..WDTWPROTECT live at 0x98..0xb0 on S3 and 0x90..0xa8 on C3.
 /// `esp_restart()` on ESP-IDF 5.x arms this watchdog and spins until it resets the chip.
 pub struct RtcCntl { pub ram: RegRam, pub slow_ticks: u64, pub time_latch: u64, pub sw_reset: bool, pub reset_cause: u32,
-                     wdt_base: u32, wdt_count: u64, wdt_stage: usize, wdt_unlocked: bool,
+                     pub wdt_stage0_shift: u8, wdt_base: u32, wdt_count: u64, wdt_stage: usize, wdt_unlocked: bool,
                      /// S3 only: the SENS block at +0x800 converts on SAR_MEAS1_START (see `sens_meas`); the chip refreshes
                      /// `now_cycles` before each access so a waveform source is sampled at the right emulated time.
                      pub sens_adc: bool, pub analog: crate::analog::AnalogInputs, pub now_cycles: u64,
@@ -41,9 +41,12 @@ impl RtcCntl {
     pub fn wdt_tick(&mut self, ticks: u64) {
         let conf0 = self.ram.read(self.wdt_base);
         if conf0 & (1 << 31) == 0 { return; }
+        // IDF 5.5.1 S3 rtc_cntl_reg.h WDT_PAUSE_IN_SLP and hal/rwdt_ll.h stage 0 multiplier.
+        if conf0 & (1 << 9) != 0 && (self.light_sleep_requested() || self.deep_sleep) { return; }
         self.wdt_count += ticks;
         while self.wdt_stage < 4 {
             let timeout = self.ram.read(self.wdt_base + 4 + 4 * self.wdt_stage as u32) as u64;
+            let timeout = if self.wdt_stage == 0 { timeout << self.wdt_stage0_shift.min(4) } else { timeout };
             let action = (conf0 >> (28 - 3 * self.wdt_stage as u32)) & 7;
             if action == 0 { self.wdt_stage += 1; continue; }              // stage disabled: skip
             if self.wdt_count < timeout { break; }
@@ -62,7 +65,7 @@ impl RtcCntl {
     pub fn new() -> Self { let mut r = Self::with_wdt_base(0x98); r.sens_adc = true; r.deep_sleep_regs = Some(DeepSleepRegs { dig_pwc: 0x90, wakeup_cause: 0x130 }); r }
     pub fn new_c3() -> Self { let mut r = Self::with_wdt_base(0x90); r.deep_sleep_regs = Some(DeepSleepRegs { dig_pwc: 0x88, wakeup_cause: 0xf8 }); r }
     pub fn with_wdt_base(wdt_base: u32) -> Self {
-        let mut r = RtcCntl { ram: RegRam::new(), slow_ticks: 0, time_latch: 0, sw_reset: false, reset_cause: RST_POWERON, wdt_base, wdt_count: 0, wdt_stage: 0, wdt_unlocked: false,
+        let mut r = RtcCntl { ram: RegRam::new(), slow_ticks: 0, time_latch: 0, sw_reset: false, reset_cause: RST_POWERON, wdt_stage0_shift: 0, wdt_base, wdt_count: 0, wdt_stage: 0, wdt_unlocked: false,
                               sens_adc: false, analog: crate::analog::AnalogInputs::new(240_000_000), now_cycles: 0, deep_sleep_regs: None, deep_sleep: false };
         r.ram.write(0x38, 1 | (1 << 6));           // RESET_STATE: reset cause POWERON for both CPUs
         r.ram.write(0x74, 0);                        // CLK_CONF

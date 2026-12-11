@@ -6,6 +6,8 @@ use emu_core::ClockDomain;
 
 // ------------------------------------------------------------------ Timer group (T0/T1 + WDT + RTC calibration)
 pub struct TimerGroup {
+    /// The SoC supplies crystal edges separately when APB can change frequency.
+    pub independent_xtal: bool,
     ram: RegRam,
     pub t: [Timer; 2],
     pub int_raw: u32, pub int_ena: u32,
@@ -167,7 +169,7 @@ impl TimerGroup {
     /// than 1.6 ms round to zero ticks and never fire.
     pub fn new() -> Self {
         let t = Timer { config: 0x6000_2000, ..Timer::default() };
-        TimerGroup { ram: RegRam::new(), t: [t; 2], int_raw: 0, int_ena: 0 }
+        TimerGroup { independent_xtal: false, ram: RegRam::new(), t: [t; 2], int_raw: 0, int_ena: 0 }
     }
     /// The S3's and C3's group, whose TnCONFIG.USE_XTAL selects XTAL_CLK. esp-hal 1.2.3 sets it on `TimerGroup::new`
     /// (`TimgFunctionClockConfig` defaults to `XtalClk`, src/soc/esp32s3/clocks.rs `configure_function_clock_impl`); IDF's
@@ -187,8 +189,18 @@ impl TimerGroup {
     pub fn set_clock(&mut self, clock: ClockRatio) {
         for t in &mut self.t { t.select(clock); }
     }
+    pub fn tick_xtal(&mut self, ticks: u64) -> bool {
+        let before = self.int_raw;
+        for i in 0..2 {
+            if self.t[i].source == ClockRatio::XTAL {
+                self.t[i].step_on::<true>(ticks * 2, (1 << 54) - 1, || self.int_raw |= 1 << i);
+            }
+        }
+        before != self.int_raw
+    }
     pub fn tick(&mut self, apb_ticks: u64) {
         for i in 0..2 {
+            if self.independent_xtal && self.t[i].source == ClockRatio::XTAL { continue; }
             self.t[i].step_on::<true>(apb_ticks, (1 << 54) - 1, || self.int_raw |= 1 << i);
         }
     }

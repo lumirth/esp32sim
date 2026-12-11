@@ -112,11 +112,14 @@ impl esp_soc::SocBus for SocBus {
         self.periph.wifi.link.receive_relay_frame(frame)
     }
     fn cycles(&self) -> u64 { self.cycles }
-    fn next_deadline(&self) -> Option<u64> { Some(SocBus::next_deadline(self)) }
+    fn cpu_cycles_for_bus(&self, delta: u64) -> u64 {
+        self.periph.clock.rates.as_ref().map_or(delta, |r| r.cpu_budget(delta))
+    }
+    fn next_deadline(&self) -> Option<u64> { Some(self.cpu_cycles_for_bus(SocBus::next_deadline(self))) }
     fn irq_dirty(&mut self) -> &mut bool { &mut self.irq_dirty }
     // Only the WASM JIT helpers currently stop before deferred device accesses.
     // `ESP32SIM_VQ_NATIVE` opts a native run in; it is only sound with `--no-jit`.
-    fn can_defer(&self) -> bool { cfg!(target_arch = "wasm32") || std::env::var_os("ESP32SIM_VQ_NATIVE").is_some() }
+    fn can_defer(&self) -> bool { self.periph.clock.rates.is_none() && (cfg!(target_arch = "wasm32") || std::env::var_os("ESP32SIM_VQ_NATIVE").is_some()) }
     fn set_defer(&mut self, on: bool) { self.defer_mmio = on; self.mmio_deferred = false; }
     fn take_deferred(&mut self) -> bool { std::mem::take(&mut self.mmio_deferred) }
     fn refresh_irq(&mut self) -> bool {
@@ -217,6 +220,10 @@ impl esp_soc::SocBus for SocBus {
         p.sdmmc.devices = std::mem::take(&mut old.sdmmc.devices); p.sdmmc.stats = old.sdmmc.stats; p.sd_cycle_base = sd_base;
         if let Some(link) = old.usb_otg.link.take() { p.usb_otg.stats = old.usb_otg.stats; p.usb_otg.reattach(old.usb_otg.now, link); }
         p.rtc.ram.write(0x38, cause | (cause << 6));
+        if let Some(r) = old.clock.rates {
+            p.configure_clocks(r.inputs);
+            p.clock.rates.as_mut().unwrap().inherit_rtc(&r);
+        }
         p.rtc.ram.write(0x98, 0);                       // watchdog disarmed by the reset; the ROM re-arms it
         if p.usb_phy_to_otg() { p.route_usb_phy(); }    // RTC_CNTL_USB_CONF survives the reset, and with it the PHY's owner
         esp_periph::Dispatch::refresh_optional(p, periph::USB_OTG_BLOCK);
