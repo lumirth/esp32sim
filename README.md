@@ -4,6 +4,34 @@
 
 # esp32sim
 
+This fork tracks [mikroverk/esp32sim](https://github.com/mikroverk/esp32sim).
+The `codex/connect` branch adds native host support for testing ESP32-S3 firmware.
+The upstream history, other chip models, examples and tests stay together here.
+The demo, releases and contribution links below belong to upstream.
+
+- [Light sleep](esp32s3/tests/light_sleep.rs) uses `Machine::run_until` to pause
+  at a scheduler boundary. A host can advance its clock and supply wake sources
+  to `RtcCntl::wake_light_sleep`. The RTC filters disabled sources and latches
+  the wake interrupt. This interface covers S3 and C3. It does not establish
+  entry latency, slow clock accuracy or wake timing.
+- [USB-Serial-JTAG](esp32s3/src/bus/usb_sd_tests.rs) hosts can call
+  `bus.set_usb_serial_host(false)` to disconnect. Reassigning the internal PHY
+  or resetting the chip preserves that choice. The OTG host uses its own link.
+- [Flash observation](esp32s3/tests/flash_log.rs) is opt-in. Set the S3 bus's
+  `flash_log` to `Some(Vec::new())` before running the guest and take it
+  afterward to replay completed SPI1 programs and erases. Flash commands
+  still finish synchronously.
+
+Run the fork checks without firmware images or a board.
+
+```sh
+cargo test --locked -p esp32s3 --lib usb_sd_tests
+cargo test --locked -p esp32s3 --test flash_log --test light_sleep --test deep_sleep
+cargo test --locked -p esp32c3 --test light_sleep --test deep_sleep
+```
+
+## Upstream overview
+
 esp32sim is an ESP32 emulator written in Rust. It runs real ESP32 firmware on your computer or in
 a browser tab, without the hardware.
 
