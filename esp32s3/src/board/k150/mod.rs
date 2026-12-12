@@ -49,8 +49,7 @@ pub fn machine_with_unit(inputs: Inputs, unit: Unit) -> Result<(Machine,Shared),
     bus.set_usb_serial_host(inputs.serial_host && inputs.vbus);
     bus.set_reset_cause(1);
     bus.set_strap(u32::from(!inputs.download) << 3 | u32::from(inputs.gpio3_high) << 5);
-    let mut pm = Pm1::new(inputs.vbus,inputs.battery_mv);
-    pm.retain_timer = unit.retain_poweron_timer;
+    let pm = Pm1::new(inputs.vbus,inputs.battery_mv);
     let rails = Rails::from_pm(&pm);
     let mut imu = Bmi270::default();
     imu.ready_delay_us = unit.imu_ready_us;
@@ -59,7 +58,7 @@ pub fn machine_with_unit(inputs: Inputs, unit: Unit) -> Result<(Machine,Shared),
         pm, imu, unit, rails, pointers:[0;3], release_cpu: None, cold: !rails.l2, boot_low:false,
         lcd: DcsPanel::st7789(), codec: [0;256], now: 0, reset_high: false,
         release: None, sleep_out: None, ir_gate: false, backlight_pin: false,
-        irq_drive: None, amp: Amp::default(), violations: Vec::new(), rejected_spi: 0,
+        scan: None, irq_drive: None, amp: Amp::default(), violations: Vec::new(), rejected_spi: 0,
     }));
     bus.board = Box::new(Wiring(board.clone(), inputs));
     bus.attach_board_devices();
@@ -91,6 +90,7 @@ pub struct Board {
     pub ir_gate: bool,
     pub backlight_pin: bool,
     pub amp: Amp,
+    scan: Option<u64>,
     irq_drive: Option<bool>,
     unit: Unit,
     pointers: [u8;3],
@@ -107,7 +107,7 @@ impl Board {
     // Sheet 2: USB feeds Internal_5V via U6. D10 blocks reverse feed to
     // GROVE_5V. J2 pins 6/8 feed daughterboard CN1 pins 5/7 (5V_VBUS).
     pub fn ir_powered(&self) -> bool {
-        self.rails.l2 && self.ir_gate && (self.pm.grove_in || (self.pm.regs[6]&8 != 0 && (self.pm.vbus || self.pm.battery_mv != 0)))
+        self.rails.l2 && self.ir_gate && self.pm.out_mv()!=0
     }
     pub fn imu_powered(&self) -> bool { self.rails.l1 }
     pub fn codec_muted(&self) -> bool { !self.rails.codec || self.codec[0x31] & 0x60 != 0 }
@@ -133,7 +133,7 @@ impl Board {
         pixels
     }
     fn next(&self) -> Option<u64> {
-        self.pm.next().into_iter().chain(self.amp.deadline()).chain(self.release_cpu)
+        self.pm.next().into_iter().chain(self.scan).chain(self.amp.deadline()).chain(self.release_cpu)
             .chain(if self.rails.l1 { self.imu.deadline() } else { None }).min()
     }
     fn advance(&mut self, now: u64) {
@@ -177,11 +177,28 @@ impl Board {
         for i in 0..5 {
             let passive = match i {
                 0 => true,
-                4 if new.l1 => self.imu.int1(),
+                4 if new.l1 => true,
                 4 => self.unit.unpowered_int1.unwrap_or_else(|| self.pm.sampled(4)),
                 _ => false,
             };
-            if self.pm.level(i).unwrap_or(passive) { pins |= 1<<i; }
+            let driven = if i==4 && new.l1 { self.imu.int1_drive() } else { None };
+            let high = match (self.pm.drive(i),driven) {
+                (Some(a),Some(b)) => a && b, // low wins a drive conflict
+                (_,Some(b)) => b,
+                _ => self.pm.level(i).unwrap_or(passive),
+            };
+            if high { pins |= 1<<i; }
+        }
+        // Skip idle scan slots. The shutdown wake input uses a separate path.
+        self.scan = None;
+        let period = u64::from(self.unit.pm_scan_ticks);
+        let held = self.pm.sampled(4);
+        if new.l2 && period!=0 && held!=(pins&16!=0) {
+            let wait = (u64::from(self.unit.pm_scan_phase)+period-self.now%period)%period;
+            if wait!=0 {
+                self.scan = self.now.checked_add(wait);
+                pins ^= 16;
+            }
         }
         self.pm.sample(pins);
         if self.pm.l2()!=new.l2 { self.settle(None); }
@@ -189,6 +206,9 @@ impl Board {
     fn write_pm(&mut self, reg: u8, value: u8) {
         if reg==0x18 && (value&2!=0 || value&5==5 || value&24==24) {
             self.violations.push("PM1 WAKE needs independent inputs, exclude PYG1 and choose one of 0/2 and 3/4");
+        }
+        if reg==6 && value&8!=0 && self.pm.grove_in {
+            self.violations.push("External Grove supply present: leave PM1 boost disabled and read 5VOUT before enabling");
         }
         self.pm.write(reg,value,self.now);
         let pulses = (reg==0x53 && value&0x9f==0x83).then_some((value>>5)&3);

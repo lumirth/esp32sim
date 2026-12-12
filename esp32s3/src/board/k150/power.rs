@@ -1,5 +1,5 @@
-//! M5PM1 v1.9, HW5/SW6. Table 3, §§IV–VI. See docs/k150-power.md for
-//! timing assumptions and the two conflicting descriptions of TIM_CFG.
+//! M5PM1 v1.9, HW5/SW6. Table 3, §§IV–VI. See docs/k150-inputs.md for
+//! the version caveat on one-shot timers and the POWERON example.
 use super::CPU_HZ;
 
 pub struct Pm1 {
@@ -9,7 +9,6 @@ pub struct Pm1 {
     pub resets: u64,
     pub(super) regs: [u8;256],
     pub(super) deadline: Option<u64>,
-    pub(super) retain_timer: bool,
     pub(super) boot_low_until: Option<u64>,
     restart: Option<(u64,u8,bool)>,
     timer: Option<u64>,
@@ -29,23 +28,29 @@ pub struct Pm1 {
 impl Pm1 {
     pub fn new(vbus: bool, battery_mv: u16) -> Self {
         let mut pm = Self::initial(vbus,battery_mv);
-        pm.sources = pm.source_bits();
+        pm.sources = pm.connected();
         pm.supplies();
         pm
     }
     fn initial(vbus: bool, battery_mv: u16) -> Self {
         let mut regs = [0;256];
         for (i,v) in [(0,0x50),(1,0x20),(2,5),(3,6),(6,0x17),(8,0x40),(0x13,31),(0x34,244),(0x35,1),(0x49,0x2a)] { regs[i] = v; }
-        Self { regs,vbus,battery_mv,grove_in:false,resets:0,deadline:None,retain_timer:true,
+        Self { regs,vbus,battery_mv,grove_in:false,resets:0,deadline:None,
             boot_low_until:None,restart:None,timer:None,now:0,sources:0,powered:true,low:false,pins:17,
             key:false,event:false,pressed:None,click:None,long:None,last_address:0,retry_until:None }
     }
     pub fn l2(&self) -> bool { self.powered && self.regs[6]&2 != 0 }
-    fn source_bits(&self) -> u8 {
-        u8::from(self.battery_mv>=2400)<<2 | u8::from(self.grove_in && self.regs[6]&8==0)<<1 | u8::from(self.vbus)
+    // §§IV.1, IV.3, V.1. Track physical insertions separately from PWR_SRC.
+    // Connected 5 V rails are ideal. Boost feeds the ADC, never its own input.
+    fn connected(&self) -> u8 {
+        u8::from(self.battery_mv>=2400)<<2 | u8::from(self.grove_in)<<1 | u8::from(self.vbus)
+    }
+    fn source_bits(&self) -> u8 { self.connected() & if self.regs[6]&8==0 { 7 } else { 5 } }
+    pub(super) fn out_mv(&self) -> u16 {
+        if self.grove_in || self.regs[6]&8!=0 && (self.vbus || self.battery_mv!=0) { 5000 } else { 0 }
     }
     fn supplies(&mut self) {
-        let sources = self.source_bits();
+        let sources = self.connected();
         let added = sources & !self.sources;
         let removed = self.sources & !sources;
         self.sources = sources;
@@ -57,7 +62,6 @@ impl Pm1 {
                 dead.regs[6] = 0;
                 dead.powered = false;
                 dead.resets = self.resets;
-                dead.retain_timer = self.retain_timer;
                 dead.now = self.now;
                 *self = dead;
             }
@@ -79,6 +83,7 @@ impl Pm1 {
             if added&bit!=0 { self.regs[0x41] |= 1<<(2*pin); }
             if removed&bit!=0 { self.regs[0x41] |= 2<<(2*pin); }
         }
+        let added = added&valid;
         if added&3!=0 || recovered {
             self.wake((added&1)<<1 | (added&2)<<5);
             self.last_address = self.now;
@@ -154,7 +159,7 @@ impl Pm1 {
         }
         self.regs[10] = 0;
         self.deadline = None;
-        if reset || !self.retain_timer || self.regs[0x3c]&7!=3 { self.cancel_timer(); }
+        if reset || self.regs[0x3c]&7!=3 { self.cancel_timer(); }
         self.click = None;
         self.long = None;
         self.pressed = None;
@@ -264,6 +269,8 @@ impl Pm1 {
             10 => self.deadline.map_or(0,|d| d.saturating_sub(self.now).div_ceil(CPU_HZ) as u8),
             0x12 => self.pins,
             0x22 | 0x23 => self.battery_mv.to_le_bytes()[usize::from(reg-0x22)],
+            0x24 | 0x25 => (5000*u16::from(self.vbus)).to_le_bytes()[usize::from(reg-0x24)],
+            0x26 | 0x27 => self.out_mv().to_le_bytes()[usize::from(reg-0x26)],
             0x38..=0x3b if self.timer.is_some() => self.timer.unwrap().saturating_sub(self.now).div_ceil(CPU_HZ).to_le_bytes()[usize::from(reg-0x38)],
             0x48 => u8::from(std::mem::take(&mut self.event))<<7 | u8::from(self.key),
             _ => self.regs[reg as usize],

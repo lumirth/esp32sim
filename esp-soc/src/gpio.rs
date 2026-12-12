@@ -4,10 +4,12 @@ use esp_periph::Gpio;
 
 #[inline(always)]
 pub fn release_and_report(gpio: &mut Gpio, events: &mut Option<Vec<(u64, u8, bool)>>, cycle: u64, pin: u8) -> bool {
+    // Trace the wire, even when the peripheral input is filtered or disabled.
+    let Some(events) = events else { return gpio.release_input(pin); };
+    let before = gpio.pad_levels();
     let changed = gpio.release_input(pin);
-    if changed {
-        if let Some(events) = events { events.push((cycle, pin, gpio.level(pin))); }
-    }
+    let after = gpio.pad_levels();
+    if before!=after { events.push((cycle, pin, after&(1<<pin)!=0)); }
     changed
 }
 

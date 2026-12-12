@@ -1,4 +1,5 @@
 pub mod clocks;
+mod sampling;
 pub mod timeline;
 pub mod service;
 pub mod board;

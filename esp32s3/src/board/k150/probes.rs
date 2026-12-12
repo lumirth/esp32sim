@@ -84,16 +84,25 @@ fn cold_restart_stops_both_clocks_and_resamples_boot() {
 
 #[test]
 fn pm_timer_and_raw_l2_cut() {
-    for retain in [false,true] {
-        let unit = Unit { retain_poweron_timer:retain,..Unit::default() };
-        let (mut m,shared) = machine_with_unit(Default::default(),unit).unwrap();
-        for (reg,v) in [(0x38,1),(0x3c,11),(12,0xa1)] { shared.borrow_mut().write_pm(reg,v); }
-        tick(&mut m,1);
-        assert!(!m.bus.advance_power_off(CPU_HZ-1).unwrap());
-        assert_eq!(m.bus.advance_power_off(2*CPU_HZ).unwrap(),retain);
-        assert_eq!(shared.borrow_mut().pm.read(5),u8::from(retain));
-        assert_eq!(shared.borrow_mut().pm.read(0x3c),0);
+    let (mut m,shared) = machine(Default::default());
+    m.bus.write32(0x600c0060,0).unwrap();
+    // M5PM1 usb_interrupt_sleep.ino and timerSet() register sequence.
+    for (reg,v) in [(0x38,10),(0x39,0),(0x3a,0),(0x3b,0),(0x3c,11),(0x3d,0xa5)] {
+        shared.borrow_mut().write_pm(reg,v);
     }
+    tick(&mut m,204_000_000);
+    assert_eq!(m.bus.cycles,5100*MS);
+    assert_eq!(shared.borrow_mut().pm.read(0x38),5);
+    shared.borrow_mut().write_pm(12,0xa1);
+    tick(&mut m,1);
+    assert!(!m.bus.advance_power_off(10*CPU_HZ-1).unwrap());
+    assert_eq!(shared.borrow_mut().pm.read(5),0);
+    let release = 10*CPU_HZ+1_663_554;
+    assert!(!m.bus.advance_power_off(release-1).unwrap());
+    assert_eq!(shared.borrow_mut().pm.read(5),1);
+    assert_eq!(shared.borrow_mut().pm.read(0x3c),0);
+    assert!(m.bus.advance_power_off(release).unwrap());
+    assert_eq!(m.reboot(),1);
     let (mut m,b) = machine(Default::default());
     b.borrow_mut().write_pm(6,0x15);
     tick(&mut m,1);
@@ -207,6 +216,9 @@ fn passive_g5_crossings_reach_the_matrix_and_keep_the_same_unit() {
             let mut pad = Pad { mv:0.,high:false,load_pf:load };
             m.bus.write32(0x60009018,0x1300).unwrap();
             m.bus.write32(GPIO+0x154+4*33,0x85).unwrap();
+            let gates = m.bus.read32(0x600c0018).unwrap();
+            m.bus.write32(0x600c0018,gates|1024).unwrap();
+            m.bus.write32(0x60017060,0).unwrap();
             m.bus.write32(0x60017000,1<<18).unwrap();
             pad.segment(unit,&mut m.bus,start,start+240,na).unwrap();
             assert_eq!(m.bus.periph.clock.rates.as_ref().unwrap().next_input(),edge.map_or(u64::MAX,|e| start+e));
@@ -450,4 +462,124 @@ fn status_read_releases_latched_int1_but_data_read_only_clears_freshness() {
     assert!(!b.imu.int1());
     assert_eq!(b.imu.read(0x1d,33*MS),128);
     assert!(b.imu.int1());
+}
+
+#[test]
+fn timer_does_not_survive_an_earlier_wake_disarm_or_supply_loss() {
+    for action in 0..3 {
+        let (_,b) = machine(Default::default());
+        let mut b = b.borrow_mut();
+        b.write_pm(0x38,10);
+        b.write_pm(0x3c,11);
+        if action==0 { b.write_pm(0x3c,0); }
+        b.write_pm(12,0xa1);
+        b.advance(CPU_HZ);
+        match action {
+            1 => {
+                b.pm.power_key(true);
+                b.advance(2*CPU_HZ);
+                assert_eq!(b.pm.read(5),4);
+                b.write_pm(12,0xa1);
+            }
+            2 => b.pm.battery_mv = 0,
+            _ => {}
+        }
+        b.advance(3*CPU_HZ);
+        assert_eq!(b.pm.read(0x3c),0);
+        b.advance(11*CPU_HZ);
+        assert!(!b.pm.l2());
+        assert_eq!(b.pm.read(5)&1,0);
+    }
+}
+
+#[test]
+fn boost_and_external_sources_share_adc_but_not_insertion_events() {
+    fn mv(pm:&mut Pm1, reg:u8) -> u16 { u16::from_le_bytes([pm.read(reg),pm.read(reg+1)]) }
+    let (_,b) = machine(Inputs { vbus:true,..Default::default() });
+    let mut b = b.borrow_mut();
+    b.write_pm(0x16,4);
+    assert_eq!(mv(&mut b.pm,0x24),5000);
+    assert_eq!(mv(&mut b.pm,0x26),0);
+    b.write_pm(6,0x1f);
+    b.advance(MS);
+    assert_eq!(mv(&mut b.pm,0x26),5000);
+    assert_eq!(b.pm.read(4),5);
+    assert_eq!(b.pm.read(0x41),0);
+    b.write_pm(6,0x17);
+    b.pm.grove_in = true;
+    b.advance(2*MS);
+    assert_eq!(mv(&mut b.pm,0x26),5000);
+    assert_eq!(b.pm.read(4),7);
+    assert_eq!(b.pm.read(0x41),4);
+    b.write_pm(0x41,0);
+    b.write_pm(6,0x1f);
+    assert_eq!(b.violations.len(),1);
+    b.advance(3*MS);
+    b.write_pm(6,0x17);
+    b.advance(4*MS);
+    assert_eq!(b.pm.read(0x41),0);
+    b.pm.vbus = false;
+    b.advance(5*MS);
+    assert_eq!(mv(&mut b.pm,0x24),0);
+    assert_eq!(b.pm.read(4),6);
+}
+
+#[test]
+fn watermark_level_status_and_pyg4_are_separate() {
+    for latch in [false,true] {
+        let (mut m,shared) = machine(Default::default());
+        motion(&mut m,&shared);
+        let mut b = shared.borrow_mut();
+        assert_eq!(b.imu.read(0x47,2*MS),2);
+        for (reg,v) in [(0x46,12),(0x47,0),(0x49,0x40),(0x58,2),(0x55,u8::from(latch))] {
+            b.imu.write(reg,v,2*MS);
+        }
+        b.write_pm(0x16,4);
+        b.write_pm(0x15,1); // weak pull-up must not mask a low
+        b.advance(42*MS-1);
+        assert_eq!(b.imu.read(0x24,42*MS-1),6);
+        assert_eq!(b.pm.read(0x40),0);
+        b.advance(42*MS);
+        assert_eq!(b.imu.read(0x24,42*MS),12);
+        assert_eq!(b.pm.read(0x40),16);
+        assert_eq!(b.imu.read(0x1d,42*MS),130);
+        assert!(!b.imu.int1());
+        b.write_pm(0x40,0);
+        for _ in 0..6 { b.imu.read(0x26,42*MS); }
+        b.settle(None);
+        assert_eq!(b.imu.int1(),!latch);
+        assert_eq!(b.pm.read(0x40)!=0,!latch);
+        assert_eq!(b.imu.read(0x1d,42*MS),2);
+        b.settle(None);
+        assert!(b.imu.int1());
+        assert_eq!(b.pm.read(0x40),16);
+        assert_eq!(b.imu.read(0x1d,42*MS),0);
+        b.imu.write(0x58,1,42*MS);
+        // One frame drained. Conversion 340 is the first with 339 frames stored.
+        b.advance(3422*MS-1);
+        assert!(b.imu.int1());
+        assert_eq!(b.imu.read(0x1d,3422*MS-1)&1,0);
+        b.advance(3422*MS);
+        assert_eq!(b.imu.read(0x1d,3422*MS)&1,1);
+        assert!(!b.imu.int1());
+        b.imu.write(0x49,0x50,3422*MS);
+        assert_eq!(b.imu.read(0x24,3422*MS),0);
+        assert_eq!(b.imu.read(0x25,3422*MS),0);
+    }
+}
+
+#[test]
+fn phase_can_hide_a_pulse_but_not_a_latch() {
+    for latch in [false,true] {
+        for phase in [0,37_499,37_500,47_999] {
+            let unit = Unit { pm_scan_ticks:48_000,pm_scan_phase:phase,..Default::default() };
+            let (mut m,shared) = machine_with_unit(Default::default(),unit).unwrap();
+            motion(&mut m,&shared);
+            let mut b = shared.borrow_mut();
+            b.write_pm(0x16,4);
+            b.imu.write(0x55,u8::from(latch),2*MS);
+            b.advance(33*MS);
+            assert_eq!(b.pm.read(0x40)!=0,latch || phase<37_500,"{phase}/{latch}");
+        }
+    }
 }

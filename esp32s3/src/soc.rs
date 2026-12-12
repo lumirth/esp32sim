@@ -299,13 +299,15 @@ impl esp_soc::SocBus for SocBus {
         ((1..=20).contains(&pin)).then(|| self.periph.rtc.analog.observation(pin))
     }
     fn gpio_release_input(&mut self, pin: u8) {
+        if self.periph.clock.rates.is_some() { self.flush_ticks(); }
         self.irq_dirty |= esp_soc::gpio::release_and_report(&mut self.periph.gpio, &mut self.gpio_events, self.cycles, pin);
+        if !self.periph.rtc.light_sleep_requested() { self.irq_dirty |= self.periph.sample_inputs(0); }
         self.refresh_tick_budget();
     }
     fn gpio_set_input(&mut self, pin: u8, level: bool) {
+        if self.periph.clock.rates.is_some() { self.flush_ticks(); }
         self.irq_dirty |= self.periph.gpio.set_input(pin, level);
-        // Host edges queue PCNT work without going through the MMIO refresh hook.
-        // Recompute the threshold without dropping cycles already pending.
+        if !self.periph.rtc.light_sleep_requested() { self.irq_dirty |= self.periph.sample_inputs(0); }
         self.refresh_tick_budget();
         if let Some(ev) = &mut self.gpio_events { ev.push((self.cycles, pin, level)); }
     }

@@ -18,8 +18,10 @@ pub struct Unit {
     pub leakage_na: i16,
     pub rising: f64,
     pub falling: f64,
-    /// M5PM1 §VI timer example vs. table 3 power-off column.
-    pub retain_poweron_timer: bool,
+    /// Optional PYG4 sampling period and phase, in reference ticks while L2 is on.
+    /// Zero period observes all transitions. Sensitivity inputs, not PM1 specifications.
+    pub pm_scan_ticks: u32,
+    pub pm_scan_phase: u32,
     /// Unpowered R6 rail, absent any PM1 pull. None holds the previous sample.
     pub unpowered_int1: Option<bool>,
 }
@@ -27,7 +29,7 @@ impl Default for Unit {
     fn default() -> Self {
         Self { rc_fast_hz:17_500_000,rc_slow_hz:136_000,flash:FlashTiming::TYPICAL,imu_ready_us:20_000,
             l2_mv:3300,ramp_us:0,chip_pu_tau_us:10_000,chip_pu_ratio:0.5,pull_ohm:45_000,pad_pf:2.,
-            leakage_na:0,rising:0.5,falling:0.5,retain_poweron_timer:true,unpowered_int1:None }
+            leakage_na:0,rising:0.5,falling:0.5,pm_scan_ticks:0,pm_scan_phase:0,unpowered_int1:None }
     }
 }
 impl Unit {

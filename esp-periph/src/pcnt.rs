@@ -6,8 +6,9 @@
 //! limits, thresholds and zero crossings raise the unit's interrupt. The fields are the same on
 //! all four chips; the classic ESP32 has eight units, so its CNT, INT, STATUS and CTRL registers sit
 //! further up (IDF v5.5.4 soc/esp32/register/soc/pcnt_reg.h; esp32s3 and esp32c6
-//! register/soc/pcnt_reg.h; esp32p4 register/hw_ver3/soc/pcnt_reg.h). Not modelled: the glitch
-//! filter, the P4's step (CHANGE_CONF) and reset-pad inputs.
+//! register/soc/pcnt_reg.h; esp32p4 register/hw_ver3/soc/pcnt_reg.h). The clocked S3 qualifies
+//! pulses and controls before channel_edge. Other paths omit glitch filtering.
+//! The P4's step (CHANGE_CONF) and reset-pad inputs are unmodelled.
 use crate::RegRam;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -58,21 +59,25 @@ impl Pcnt {
     pub fn gpio_edge(&mut self, pin: u8, level: bool, sig: &dyn Fn(u32) -> Option<(u8, bool)>) {
         for u in 0..self.units() as usize {
             if self.ctrl & (1 << (2 * u)) != 0 || self.ctrl & (1 << (2 * u + 1)) != 0 { continue; }   // reset held / paused
-            let conf0 = self.conf[u][0];
             for ch in 0..2u32 {
                 let (pulse, control) = self.signals(u as u32, ch);
                 let Some((sp, _)) = sig(pulse) else { continue };
                 if sp != pin { continue; }
-                let sh = 16 + 8 * ch;
-                let mode = if level { (conf0 >> (sh + 2)) & 3 } else { (conf0 >> sh) & 3 };          // pos_mode / neg_mode
-                let mut delta: i32 = match mode { 1 => 1, 2 => -1, _ => 0 };
-                if delta != 0 {
-                    let ctrl_level = sig(control).is_none_or(|(_, l)| l);
-                    let cm = if ctrl_level { (conf0 >> (sh + 4)) & 3 } else { (conf0 >> (sh + 6)) & 3 };   // hctrl / lctrl
-                    match cm { 1 => delta = -delta, 2 => delta = 0, _ => {} }
-                }
-                if delta != 0 { self.count(u, delta); }
+                let ctrl = sig(control).is_none_or(|(_,l)| l);
+                self.channel_edge(u,ch,level,ctrl);
             }
+        }
+    }
+    /// Count a qualified pulse with its associated control input already resolved.
+    pub fn channel_edge(&mut self, u:usize, ch:u32, level:bool, ctrl:bool) {
+        if u>=self.units() as usize || ch>=2 || self.ctrl & (3<<(2*u))!=0 { return; }
+        let cfg = self.conf[u][0]>>(16+8*ch);
+        let mode = if level { cfg>>2 } else { cfg } & 3;
+        let delta = match mode { 1 => 1, 2 => -1, _ => return };
+        match (cfg>>if ctrl {4} else {6}) & 3 {
+            1 => self.count(u,-delta),
+            2 => {}
+            _ => self.count(u,delta),
         }
     }
     /// Counts the queued GPIO input edges (`Gpio::input_changes`, emptied). FUNCn_IN_SEL holds the

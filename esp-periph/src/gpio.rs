@@ -29,6 +29,8 @@ pub struct Gpio {
     pub changes: Vec<(u8, bool)>,
     pub strap: u32,
     pull_up: u64, pull_down: u64,
+    /// Pads whose digital result comes from a chip-specific sampling stage.
+    pub sampled: u64,
     external_mask: u64, external_levels: u64,
     pub int_ena_pins: u64,
     matrix_input_pins: u64,
@@ -40,7 +42,7 @@ impl Gpio {
     /// A GPIO with `pins` pins, at most `GPIO_MAX_PINS` (the P4's 57).
     pub fn with_pins(pins: u8) -> Self {
         assert!(pins as usize <= GPIO_MAX_PINS, "{pins} GPIO pins, at most {GPIO_MAX_PINS}");
-        Gpio { out: 0, enable: 0, input: (1u64 << pins) - 1, status: 0, pin: [0; GPIO_MAX_PINS], func_in_sel: [0x3c; 256], func_out_sel: [0x100; GPIO_MAX_PINS], ram: RegRam::new(), pins, changes: Vec::new(), strap: 0x0f, input_changes: Vec::new(), pull_up: 0, pull_down: 0, external_mask: 0, external_levels: 0, int_ena_pins: 0, matrix_input_pins: 0, input_select: 0x80 } }
+        Gpio { out: 0, enable: 0, input: (1u64 << pins) - 1, status: 0, pin: [0; GPIO_MAX_PINS], func_in_sel: [0x3c; 256], func_out_sel: [0x100; GPIO_MAX_PINS], ram: RegRam::new(), pins, changes: Vec::new(), strap: 0x0f, input_changes: Vec::new(), pull_up: 0, pull_down: 0, sampled: 0, external_mask: 0, external_levels: 0, int_ena_pins: 0, matrix_input_pins: 0, input_select: 0x80 } }
     /// The bits of this GPIO's pins.
     fn mask(&self) -> u64 { (1u64 << self.pins) - 1 }
     /// A PIN register by pin number (INT_TYPE 9:7, INT_ENA 17:13), for pins past the S3 map.
@@ -109,12 +111,18 @@ impl Gpio {
     // INT_TYPE/INT_ENA: IDF v5.5.4 components/soc/esp32s3/register/soc/gpio_reg.h:278-301.
     // C3/C6 use the same fields; see docs/evidence/gpio-input-feedback/README.md.
     fn resolve(&mut self, mask: u64, record: u64) -> bool {
-        let mask = mask & self.mask();
+        self.publish(mask & !self.sampled, self.pad_levels(),record)
+    }
+    pub fn pad_levels(&self) -> u64 {
         // Host-driven levels are ideal digital sources; opposing output drivers do not
         // model electrical contention. Floating and simultaneous pulls retain HIGH.
         let passive = self.pull_up | !self.pull_down;
         let driven = (self.out & self.enable) | (passive & !self.enable);
-        let levels = (self.external_levels & self.external_mask) | (driven & !self.external_mask);
+        ((self.external_levels & self.external_mask) | (driven & !self.external_mask)) & self.mask()
+    }
+    /// Feed sampled inputs through the same latch and edge queue as direct inputs.
+    pub fn publish(&mut self, mask: u64, levels: u64, record: u64) -> bool {
+        let mask = mask & self.mask();
         let mut changed = (self.input ^ levels) & mask;
         self.input = (self.input & !mask) | (levels & mask);
         let input_changed = changed != 0;

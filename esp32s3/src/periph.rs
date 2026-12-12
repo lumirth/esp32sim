@@ -404,6 +404,9 @@ impl Peripherals {
     /// CPU cycles since this peripheral set was built.
     pub(crate) fn configure_clocks(&mut self, inputs: Oscillators) {
         self.clock.rates = Some(Box::new(Rates::new(inputs)));
+        self.reset_counters();
+        for pin in 0..49 { self.input_config(0x6000_9004+4*pin,0); }
+        self.gpio.input_changes.clear();
         // efuse_reg.h RD_REPEAT_DATA1.WDT_DELAY_SEL
         self.rtc.wdt_stage0_shift = 1 + ((self.efuse.ram.read(0x34) >> 16) & 3) as u8;
         // S3 I2C sources are XTAL or RC_FAST. Upstream's 80 MHz units assume constant APB.
@@ -534,7 +537,9 @@ impl Peripherals {
     pub fn write32(&mut self, addr: u32, v: u32) {
         // IDF v5.5.4 components/soc/esp32s3/register/soc/io_mux_reg.h:42-50 (FUN_PD/PU).
         if (0x60009004..=0x600090c4).contains(&addr) {
-            self.gpio.set_pad(((addr - 0x60009004) / 4) as u8, v);
+            let pin = ((addr - 0x60009004) / 4) as u8;
+            if self.clock.rates.is_some() { self.gpio.sampled |= 1<<pin; }
+            self.gpio.set_pad(pin,v);
         }
         if matches!(addr, 0x6001_3004 | 0x6002_7004) && v & (1 << 5) != 0 {
             let bus = usize::from(addr == 0x6002_7004);
@@ -549,7 +554,13 @@ impl Peripherals {
             for (group, bit) in [17, 20].iter().enumerate() { if v & (1 << bit) != 0 { self.mcpwm[group] = Mcpwm::new(160 + group as u32 * 6, 9); } }
         }
         if self.clock.rates.as_mut().is_some_and(|r| r.write(addr, v)) { return; }
+        let ctrl = self.pcnt.ctrl;
+        let same_gate = matches!(addr,0x600c0018 | 0x600c0020) && (self.system.read(addr-0x600c0000)^v)&1024==0;
         let fx = mmio::write32(self, addr, v);
+        if self.clock.rates.is_some() {
+            if addr==0x600c0020 && v&1024!=0 { self.reset_counters(); }
+            if !same_gate { self.input_config(addr,ctrl^self.pcnt.ctrl); }
+        }
         if matches!(addr, 0x600c0060 | 0x600c0010 | 0x60008074) { self.refresh_clocks(); }
         if matches!(addr, 0x6000_8120 | 0x6003_9000 | 0x600c_0020 | 0x600c_0024) { self.usb_sd_control(addr, v); }
         if fx.contains(WriteEffect::SPI_EXEC) { self.spi_exec = true; }
@@ -604,12 +615,13 @@ impl Peripherals {
     /// ticks), then route GPIO input edges to the pulse counters.
     pub fn tick(&mut self, cycles: u64) -> bool {
         let start = self.clock.cycles();
-        let mut irq_changed = Dispatch::tick(self, cycles);
+        let sampled = self.clock.rates.is_some() && self.sample_inputs(cycles);
+        let mut irq_changed = Dispatch::tick(self, cycles) || sampled;
         if self.clock.rates.is_some() {
             let xtal = (start + cycles) / 6 - start / 6;
             for group in &mut self.timg { irq_changed |= group.tick_xtal(xtal); }
         }
-        if !self.gpio.input_changes.is_empty() {
+        if self.clock.rates.is_none() && !self.gpio.input_changes.is_empty() {
             let before = self.pcnt.irq();
             self.pcnt.matrix_edges(&mut self.gpio);
             irq_changed |= before != self.pcnt.irq();

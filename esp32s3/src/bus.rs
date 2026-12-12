@@ -667,6 +667,7 @@ impl SocBus {
         if let Some(port) = match a { 0x60000000 => Some(0), 0x60010000 => Some(1), 0x6002e000 => Some(2), _ => None } {
             if self.uart_pins { self.board.uart_tx(self.cycles, self.periph.uart_route(port), v as u8); }
         }
+        if self.board_edges && !self.periph.gpio.input_changes.is_empty() { self.irq_dirty |= self.periph.sample_inputs(0); }
         self.complete_spi2_dma();
         self.deliver_spi2_transfer();
         if self.service.is_some() {
@@ -1054,6 +1055,7 @@ impl SocBus {
     pub fn refresh_tick_budget(&mut self) {
         let cap = if self.cadence_active() { MAX_TICK_DEFER } else { QUIET_TICK_DEFER };
         let mut budget = self.periph.cycles_until_timer().clamp(1, cap);
+        if let Some(t) = self.periph.input_deadline() { budget = budget.min(t.min(u64::from(cap)) as u32); }
         if let Some(xtal) = self.shifting_spi3() {
             let r = self.periph.clock.rates.as_ref().unwrap();
             budget = budget.min(r.spi_wait(xtal, self.periph.clock_cycles(), if self.spi3_fetch_left != 0 { self.spi3_fetch_left } else { self.spi3_remaining }).clamp(1, u64::from(cap)) as u32);
@@ -1153,6 +1155,7 @@ impl SocBus {
             }
         }
         if self.board_edges { self.irq_dirty |= esp_soc::gpio::drain_board_inputs(&mut *self.board, &mut self.periph.gpio, &mut self.gpio_events, self.cycles); }
+        if self.board_edges && !self.periph.gpio.input_changes.is_empty() { self.irq_dirty |= self.periph.sample_inputs(0); }
         self.complete_spi2_dma();
         self.deliver_spi2_transfer();
         if self.service.is_some() { self.service_dma(); }

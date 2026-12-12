@@ -26,6 +26,7 @@ impl Default for Bmi270 {
         regs[0x7c] = 3;
         regs[0x40] = 0xa8;
         regs[0x41] = 2;
+        regs[0x47] = 2;
         regs[0x48] = 2;
         regs[0x49] = 0x10;
         Self { regs, reads:0,drained:0,violations:Vec::new(), unknown_image:false,unsupported_fifo:false,
@@ -44,11 +45,27 @@ impl Bmi270 {
         self.shadow = read.then_some((self.sample,self.fifo.len() as u16));
     }
     pub fn ready(&self, now: u64) -> bool { self.ready.is_some_and(|t| now>=t) }
-    // §§4.6.6, 4.9. INT1 has a board pull-up on L1. Only accelerometer DRDY is mapped.
-    pub(super) fn int1(&self) -> bool {
+    // §§4.7.5–6. In headerless acceleration mode 341 whole frames fit.
+    // The full warning precedes the last two. Treat an empty FIFO as inactive.
+    fn fifo_flags(&self) -> u8 {
+        let bytes = self.fifo.len();
+        let watermark = usize::from(self.regs[0x46]) + (usize::from(self.regs[0x47]&31)<<8);
+        u8::from(bytes>=339*6) | u8::from(bytes!=0 && bytes>=watermark)<<1
+    }
+    // §§4.6.6, 4.9. INT1 has a board pull-up on L1.
+    pub(super) fn int1_drive(&self) -> Option<bool> {
         let ctrl = self.regs[0x53];
-        let active = self.regs[0x58]&4!=0 && if self.regs[0x55]&1!=0 { self.regs[0x1d]&128!=0 } else { self.pulse_end.is_some() };
-        ctrl&8==0 || active==(ctrl&2!=0)
+        if ctrl&8==0 { return None; }
+        let map = self.regs[0x58];
+        let status = self.regs[0x1d];
+        let (fifo,drdy) = if self.regs[0x55]&1!=0 { (status,status&128!=0) }
+            else { (self.fifo_flags(),self.pulse_end.is_some()) };
+        let high = (map&fifo&3!=0 || map&4!=0 && drdy)==(ctrl&2!=0);
+        (!high || ctrl&4==0).then_some(high)
+    }
+    #[cfg(test)]
+    pub(super) fn int1(&self) -> bool {
+        self.int1_drive().unwrap_or(true)
     }
     pub(super) fn deadline(&self) -> Option<u64> {
         let next = self.ready.filter(|_| self.regs[0x7d]&4!=0 && self.period!=0).map(|r| r.max(self.next));
@@ -76,6 +93,7 @@ impl Bmi270 {
                     self.fifo.extend(self.sample);
                 }
             }
+            self.regs[0x1d] |= self.fifo_flags();
             self.next += self.period;
         }
     }
@@ -105,7 +123,11 @@ impl Bmi270 {
                 self.ready = (!self.unknown_image).then(|| now + u64::from(self.ready_delay_us)*US);
                 if self.regs[0x7d]&4!=0 { self.next = self.ready.unwrap_or(now)+self.period; }
             }
-            0x49 => self.unsupported_fifo = v&0xe0 != 0 && v&0xf0 != 0x40,
+            0x46 | 0x47 => self.regs[0x1d] |= self.fifo_flags(),
+            0x49 => {
+                if (prev^v)&0x10!=0 || v&0x10==0 && (prev^v)&0xe0!=0 { self.fifo.clear(); }
+                self.unsupported_fifo = v&0xe0 != 0 && v&0xf0 != 0x40;
+            }
             0x40 => {
                 self.period = match v&15 { rate @ 1..=12 => CPU_HZ / 1600 * (1 << (12-rate)), _ => 0 };
                 self.next = self.ready.unwrap_or(now).max(now) + self.period;
@@ -126,7 +148,10 @@ impl Bmi270 {
                 self.shadow.map_or(self.sample,|s| s.0)[usize::from(reg-12)]
             }
             0x18..=0x1a => ((now.saturating_sub(self.reset))/(CPU_HZ/25600)).to_le_bytes()[usize::from(reg-0x18)],
-            0x1d => std::mem::take(&mut self.regs[0x1d]),
+            0x1d => {
+                let live = self.fifo_flags();
+                std::mem::replace(&mut self.regs[0x1d],live)
+            }
             0x21 => u8::from(self.ready(now)),
             0x24..=0x25 => self.shadow.map_or(self.fifo.len() as u16,|s| s.1).to_le_bytes()[usize::from(reg-0x24)],
             0x26 => {

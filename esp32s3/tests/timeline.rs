@@ -54,6 +54,7 @@ fn independent_core_debt_survives_pause_dfs_and_sleep() {
 }
 
 fn input(m: &mut Machine) {
+    m.bus.write32(0x60009018,0x1200).unwrap();
     m.bus.gpio_set_input(5,false);
     m.bus.write32(GPIO+0x88,1<<13 | 3<<7).unwrap(); // any edge
     m.bus.write32(0x600c_2040,9).unwrap();
@@ -119,6 +120,7 @@ fn sleep_rechecks_levels_at_the_minimum_and_alarm() {
 #[test]
 fn scheduled_drive_and_release_survive_reset() {
     let mut m = chip(SPIN);
+    m.bus.write32(0x60009018,0x1200).unwrap();
     assert!(m.bus.schedule_gpio(12,64,Some(true)).is_err());
     m.bus.schedule_gpio(6,5,Some(true)).unwrap();
     m.bus.schedule_gpio(16,5,None).unwrap();
@@ -126,7 +128,7 @@ fn scheduled_drive_and_release_survive_reset() {
     assert!(m.bus.periph.gpio.level(5));
     assert!(m.bus.schedule_gpio(5,5,None).is_err());
     m.reboot();
-    m.bus.periph.gpio.set_pulls(5,false,true);
+    m.bus.write32(0x60009018,0x1280).unwrap();
     assert!(m.bus.periph.gpio.level(5));
     m.bus.observe_gpio(true);
     m.bus.tick(1); // reset clock is 20 MHz. The release is inside this CPU cycle.
@@ -279,10 +281,13 @@ fn stopped_digital_counter_does_not_replay_sleep_edges() {
         t.single_tick = single_tick;
         input(&mut m);
         m.bus.write32(GPIO+0x154+4*33,0x80+5).unwrap();
+        let gates = m.bus.read32(SYS+0x18).unwrap();
+        m.bus.write32(SYS+0x18,gates|1024).unwrap();
+        m.bus.write32(PCNT+0x60,0).unwrap();
         m.bus.write32(PCNT,1<<18).unwrap(); // increment on rising edge
         for at in [120,240_120] {
             m.bus.schedule_gpio(at,5,Some(true)).unwrap();
-            m.bus.schedule_gpio(at+60,5,Some(false)).unwrap();
+            m.bus.schedule_gpio(if at==120 { 240_090 } else { at+60 },5,Some(false)).unwrap();
         }
         m.bus.write32(RTC+0x2c,0).unwrap();
         m.bus.write32(RTC+0x3c,8<<15).unwrap();

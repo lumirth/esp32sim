@@ -48,6 +48,7 @@ fn throughput_control_and_exception_entry() {
             m.bus.load_bytes(PC+0x300,&[0x3d,0xf0]).unwrap();
             m.cores[0].vecbase = PC;
             if irq {
+                m.bus.write32(0x60009018,0x1200).unwrap();
                 m.bus.gpio_set_input(5,false);
                 m.bus.write32(0x60004088,1<<13 | 3<<7).unwrap();
                 m.bus.write32(0x600c2040,9).unwrap();
@@ -217,6 +218,7 @@ fn interrupt_latches_during_cold_fetch_and_waits_for_issue() {
     m.bus.flash[..3].copy_from_slice(J);
     m.cores[0].pc = I;
     let model = install(&mut m,Profile::payload_only()).unwrap();
+    m.bus.write32(0x60009018,0x1200).unwrap();
     m.bus.gpio_set_input(5,false);
     m.bus.write32(0x60004088,1<<13 | 3<<7).unwrap();
     m.bus.write32(0x600c2040,9).unwrap();

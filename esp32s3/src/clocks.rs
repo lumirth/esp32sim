@@ -76,7 +76,8 @@ pub(crate) struct Rates {
     pub wrote: bool,
     pub inputs_due: std::collections::VecDeque<(u64,u8,Option<bool>)>,
     cpu_frac: u64,
-    apb_frac: u64,
+    pub(crate) apb_frac: u64,
+    pub(crate) sampling: crate::sampling::Sampling,
     phase: [u64; 3],
     rtc_cfg: u32,
     cal: [Calibration; 2],
@@ -85,7 +86,7 @@ pub(crate) struct Rates {
 }
 impl Rates {
     pub fn new(inputs: Oscillators) -> Self {
-        Self { inputs, cpu_hz: 40_000_000, apb_hz: 40_000_000, active: 0, wrote: false, inputs_due: Default::default(), cpu_frac: 0, apb_frac: 0,
+        Self { inputs, cpu_hz: 40_000_000, apb_hz: 40_000_000, active: 0, wrote: false, inputs_due: Default::default(), cpu_frac: 0, apb_frac: 0, sampling: Default::default(),
             phase: [0; 3], rtc_cfg: 0, cal: Default::default(), sleep_start: None, residency: [0; 6] }
     }
     pub fn inherit_timeline(&mut self, old: Self) {
@@ -195,7 +196,8 @@ impl crate::bus::SocBus {
         let armed = enables & 8 != 0 && high & (1 << 16) != 0;
         let gpio_active = |pins: &esp_periph::Gpio| enables & 4 != 0 && (0..pins.pins).any(|n| {
             let cfg = pins.pin[n as usize];
-            cfg & (1 << 10) != 0 && match cfg >> 7 & 7 { 4 => !pins.level(n), 5 => pins.level(n), _ => false }
+            let high = pins.pad_levels()&(1<<n)!=0;
+            cfg & (1 << 10) != 0 && match cfg >> 7 & 7 { 4 => !high, 5 => high, _ => false }
         });
         let start = *r.sleep_start.get_or_insert(rtc.slow_ticks);
         let minimum = start + u64::from(rtc.ram.read(0x2c) >> 8 & 255);
@@ -228,7 +230,12 @@ impl crate::bus::SocBus {
         }
         let cause = u32::from(armed && rtc.slow_ticks >= alarm) << 3 | u32::from(gpio) << 2;
         let woke = rtc.slow_ticks >= minimum && rtc.wake_light_sleep(cause);
-        if woke { r.sleep_start = None; self.irq_dirty = true; self.refresh_tick_budget(); }
+        if woke {
+            r.sleep_start = None;
+            r.sampling.resume(&mut self.periph.gpio,&self.periph.pcnt);
+            self.irq_dirty = true;
+            self.refresh_tick_budget();
+        }
         self.finish_flash();
         if woke && power_down { self.flash_power(true); }
         if woke { cause } else { 0 }
