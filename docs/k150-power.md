@@ -98,11 +98,10 @@ choices. Short dips could retain charge or memory.
   ramp delay the model uses a supply step. Release at a fraction f costs
   −RC ln(1−f). Fractions 0.25, 0.5 and 0.75 give 2.877, 6.931 and
   13.863 ms. Component tolerances and the actual trip point remain open.
-- Table 3 gives zero for TIM_CFG after power-off. The timer application
-  example explicitly permits power-on from off. The default preserves
-  an armed POWERON action across a commanded shutdown. Set
-  `retain_poweron_timer = false` to test the table interpretation. Both
-  clear the timer after it fires. Counter readback rounds up. Click
+- [EX278](k150-inputs.md) follows M5Stack's timed shutdown example.
+  POWERON keeps counting through shutdown. Firing, earlier wake, reset,
+  disarm and complete supply loss end the countdown. Counter readback
+  rounds up. VIN and 5VOUT expose nominal millivolts. Click
   classification uses press duration and waits the configured double-click
   window after release. Debounce, scanning cadence, mixed button gestures
   and exact races between events remain unresolved.
@@ -115,10 +114,11 @@ choices. Short dips could retain charge or memory.
 - BMI270 INT1 reaches PYG4. An enabled, active-low accelerometer interrupt
   pulls it down. The model distinguishes the 1/6400 s pulse from a latch
   cleared by reading INT_STATUS_1. Reading acceleration clears the separate
-  data flag. The PM1 samples every modeled transition. Its actual scan
-  interval and minimum detectable pulse width are unknown. The 100 ms
-  wake process described for I²C idle sleep is not a measured GPIO scan rate.
-  FIFO and feature interrupts, charge status changes on PYG0, PM1 special
+  data flag. FIFO full and watermark can also drive INT1. By default PM1
+  observes every transition. [EX278](k150-inputs.md) varies the interval
+  and phase of PYG4 sampling with L2 on. The actual cadence is unknown.
+  The 100 ms wake process for I²C idle sleep describes a separate path.
+  Feature interrupts, charge status changes on PYG0, PM1 special
   functions, bus contention and driver strength are unmodeled.
 - With L1 off, R6 no longer guarantees a high. Absent a PM1 pull,
   `unpowered_int1 = None` retains the last sample. Forcing low during
@@ -179,9 +179,9 @@ be reused blindly under another.
 
 | Path | Acquisition and storage | What the fork can test today | Next discriminating check |
 | --- | --- | --- | --- |
-| GPIO matrix and IRQ, §6.4 | IO_MUX input enable and pulls, optional filter and two synchronization stages. An edge sets a bit. Multiple edges can coalesce. | Scheduled levels, status, IRQ routing and sleep wake. An ideal latch can see a pulse missed by loads. | Sweep phase, filter, APB changes and IRQ clear races. Measure missed edges separately from late service. |
+| GPIO matrix and IRQ, §6.4 | IO_MUX input enable and pulls, optional filter and two synchronization stages. An edge sets a bit. Multiple edges can coalesce. | [EX278](k150-inputs.md) covers input enable, filter, synchronization and APB changes. A latch can see a pulse missed by loads. | Sweep IRQ clear races. Measure missed edges separately from late service. |
 | Timer groups, system timer and MCPWM, chs. 11–12 and §36.3.4 | A counter read in an ISR dates the read. MCPWM has three capture channels per submodule, each with a 32-bit timestamp and prescaler. | Timer clocks, alarms and interrupts. The PWM generator model lacks capture input timing. | Send two edges before servicing. Check timebase, selected polarity, overwrite and stalled CPU behavior. |
-| PCNT, ch. 38 | Four units, each with two channels sharing a counter. Input filter counts APB cycles. Events and limits retain counts, no individual timestamps. | Matrix edges and count/limit events, including a stopped digital clock. Glitch qualification is missing. | Compare phase, polarity, count windows and overflow under the same service delays as capture. |
+| PCNT, ch. 38 | Four units, each with two channels sharing a counter. Input filter counts APB cycles. Events and limits retain counts, no individual timestamps. | [EX278](k150-inputs.md) qualifies pulse and control independently, with inversion, per-unit thresholds and a stopped digital clock. | Compare count windows and overflow under the same service delays as capture. |
 | RMT, §§37.3.2–5 | Two 15-bit durations plus levels per word. RX channels 4–7, 48 words per block, optional additional blocks, wrap, threshold service, idle termination and RX DMA on channel 7. | The fork's transmitter work does not establish RX capture. | Check quantization, filter and minimum width before delivery to RAM. Then test wrap, long gaps, full buffers and contested DMA. |
 | ADC1 channel 4, §39.3 | Analog acquisition with attenuation and a sampling window. Digital controller DMA records are 32 bits with 12 data bits. | Host analog input and a one-shot result at START. Acquisition settling and continuous conversion service are open. | Sweep source impedance and acquisition phase, then count incomplete conversions and losses at the DMA boundary. |
 | TOUCH5, §39.2 | The controller charges and discharges the node. Slope, thresholds and measurement cycles determine the accumulated result. | No validated G5 charge/discharge measurement path. | Recompute loading during each phase. Check whether separate inputs produce distinguishable counts within the available window. |
