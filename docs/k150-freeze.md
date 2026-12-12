@@ -64,3 +64,14 @@ cannot assign production likelihoods. Look for different sampled
 ordering of first flash publication and clock change on slow units.
 Compare durations of the same underlying observations independently
 of any differences in the count of samples.
+
+### Tie-breaker at the observed disagreement
+
+The first bisection put the two flips 234 ticks apart. At 240468
+ticks one mode returned 113 callbacks and the other returned 112.
+Cross both pairs of adjacent endpoints. Sweep intermediate batch
+limits and use the separate per-instruction CostModel path charging
+one cycle for every issue including traps. Expect closer agreement
+with batch one than with 64. Check that the window marker also
+occurred at the same time. A tie-breaker tests the simulator's own
+ordering, without establishing which timing occurs on a board.
