@@ -54,3 +54,14 @@ expectation overlooked this lock. Sample PCNT on ISR entry to locate gaps,
 shift the train and omit the flash operation as a control. If programming
 with non-IRAM interrupts disabled explains the gaps, they should move
 with its busy interval and shrink without programming.
+
+Electrical bias alone passed the pin check but neither program drew
+a frame. The first harness also drove G4/G5 low in unrelated programs.
+Removing that fixture changed the hardware I²C transaction counts from
+20 to zero. Keep it only for programs requesting those stimuli.
+M5GFX.cpp selects software port −1 for identification. EX216 models
+controller transactions. [UM10204 §§3.1.3–3.1.10](https://www.nxp.com/docs/en/user-guide/UM10204.pdf)
+predicts a ninth-clock ACK to 0x6e on G47/G48, no ACK to an absent
+address, and two bytes 0x50,0x20 after selecting register zero and
+issuing repeated START. A master NACK should leave SDA released.
+Exercise this without Arduino, including a write and a missing supply.
