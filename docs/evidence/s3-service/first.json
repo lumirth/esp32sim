@@ -1,0 +1,262 @@
+{
+ "pairs": 7,
+ "workloads": {
+  "s3-hello": {
+   "command": [
+    "esp32sim",
+    "--boot",
+    "rom",
+    "--rom",
+    "web/wasm/fw/esp32s3_rev0_rom.elf",
+    "--board",
+    "none",
+    "--bootloader",
+    "web/wasm/fw/public/hello-bootloader.bin",
+    "--ptable",
+    "web/wasm/fw/public/hello-ptable.bin",
+    "--app",
+    "web/wasm/fw/public/hello_world.bin",
+    "--max-seconds",
+    "30",
+    "--no-dump"
+   ],
+   "load_before": [
+    16.55712890625,
+    34.251953125,
+    31.28759765625
+   ],
+   "runs": [
+    {
+     "user_s": 0.44,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "new",
+     "pair": "warmup",
+     "order": "N->B"
+    },
+    {
+     "user_s": 0.41,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "base",
+     "pair": "warmup",
+     "order": "N->B"
+    },
+    {
+     "user_s": 0.42,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair1",
+     "order": "B->N"
+    },
+    {
+     "user_s": 0.51,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair1",
+     "order": "B->N"
+    },
+    {
+     "user_s": 0.47,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair2",
+     "order": "N->B"
+    },
+    {
+     "user_s": 0.46,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair2",
+     "order": "N->B"
+    },
+    {
+     "user_s": 0.43,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair3",
+     "order": "B->N"
+    },
+    {
+     "user_s": 0.46,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair3",
+     "order": "B->N"
+    },
+    {
+     "user_s": 0.44,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair4",
+     "order": "N->B"
+    },
+    {
+     "user_s": 0.39,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair4",
+     "order": "N->B"
+    },
+    {
+     "user_s": 0.4,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair5",
+     "order": "B->N"
+    },
+    {
+     "user_s": 0.44,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair5",
+     "order": "B->N"
+    },
+    {
+     "user_s": 0.46,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair6",
+     "order": "N->B"
+    },
+    {
+     "user_s": 0.43,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair6",
+     "order": "N->B"
+    },
+    {
+     "user_s": 0.46,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair7",
+     "order": "B->N"
+    },
+    {
+     "user_s": 0.5,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair7",
+     "order": "B->N"
+    }
+   ],
+   "load_after": [
+    14.39208984375,
+    33.2060546875,
+    30.95068359375
+   ],
+   "summary": {
+    "base_median_s": 0.43,
+    "new_median_s": 0.46,
+    "change_pct": 6.98,
+    "base_range_s": [
+     0.39,
+     0.46
+    ],
+    "new_range_s": [
+     0.44,
+     0.51
+    ],
+    "new_slower_pairs": 7,
+    "identical_work_and_console": true,
+    "insns": [
+     11925252,
+     6774203
+    ],
+    "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079"
+   }
+  }
+ },
+ "sha256": {
+  "target/verify/base/esp32sim": "1e59ed10406554addd389927618f5c2c3da68fa0aaaaabfd54645c2fb4d57585",
+  "target/verify/fbins/esp32sim": "69a274cb30252e933617ff40aa07bc2629527d2152b0840906218583eea639fa",
+  "web/wasm/fw/esp32s3_rev0_rom.elf": "c0ce0f338d1de1bdc6efbef1591779a2a42c1ab7d759d3c6ae8ae63a7dd34cfd",
+  "web/wasm/fw/public/hello-bootloader.bin": "7efecb4df4463ece11ab286068a505ecd174f66fd4aacc53d887fcb9c18f0579",
+  "web/wasm/fw/public/hello-ptable.bin": "7f00b6c042a89b15b0cac534f82ed988caf29278ff5700b0c511eb1b5bb7c820",
+  "web/wasm/fw/public/hello_world.bin": "d9142e72453e8b71f6903f4dd869a4ee09c34d94cfafcb4f4309f8d2bf9040c9"
+ },
+ "host": "macOS arm64, rustc 1.100.1, release. After workspace, WebAssembly and build jobs completed.",
+ "base": "120c5dda",
+ "new": "00c4a329 (profile disabled)",
+ "redaction": "Removed wall timestamps and made ROM paths relative. All samples and measurements preserved.",
+ "original_sha256": "7601a960054d194557d199e872c55c79000f3e5c34c3d96c02d36315fe1beaab"
+}

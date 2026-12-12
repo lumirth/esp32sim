@@ -42,7 +42,7 @@ No client application supplies an expected result.
 
 [ESP32-S3 TRM v1.8](https://www.espressif.com/sites/default/files/documentation/esp32-s3_technical_reference_manual_en.pdf)
 §§3.4–3.5, 4.3.3 and ch. 30. [ESP-IDF v5.5.1 S3 register headers](https://github.com/espressif/esp-idf/tree/v5.5.1/components/soc/esp32s3/register/soc)
-extmem_reg.h, gdma_reg.h and spi_reg.h. FIFO depths are 24, 128 and 16
+extmem_reg.h, gdma_reg.h, system_reg.h and spi_reg.h. FIFO depths are 24, 128 and 16
 bytes. Treating these as one 168-byte queue is an approximation. The manual
 distinguishes EOF mode at entry and exit. Exact CPU costs, replacement
 policy, overlapping requests, tie order, memory service, the wire startup
@@ -60,3 +60,161 @@ An already granted beat finishes first. A competing SPI3 request must obey
 the same rule, even if the CPU frequency changes during the copy. These
 are ordering predictions. A four-byte internal grant and the depth of the
 copy staging buffer are hypotheses.
+
+### Pricing cross-check
+
+The [SRAM](../esp32s3/tests/fixtures/sram-cost-receipt.json) and
+[opcode](../esp32s3/tests/fixtures/opcode-cost-receipt.json) receipts
+cover a QFN56 S3 rev 0.2 at 240 MHz under IDF 6.1. They support one
+cycle per straight-line issue, no extra cycle for an independent aligned
+load, and three cycles for a direct jump in those programs. Applying that
+to other clock settings and packages is an assumption. The [register-read
+receipt](../esp32s3/tests/fixtures/mmio-read-receipt.json) also documents
+the selected flash and PSRAM modes in its test setup. Its address-specific
+MMIO timings do not generalize to arbitrary register loads.
+
+The initial 00c4a329 profile charged the CPU and DMA three reference ticks
+per internal access. That incorrectly limited even straight-line code in
+IRAM to 80 million instructions/s at 240 MHz. The corrected profile
+separates the two. CPU SRAM access adds no service beyond issue when the
+port is free. A DMA grant occupies the port and can delay the CPU.
+Set `memory.internal` to explore a slower shared bank and `dma_sram` to
+vary the DMA beat cost independently. MMIO and ROM have zero extra
+service by default. Load-use hazards, exact register prices and
+instruction-specific pipeline stalls remain unresolved.
+
+## Running the experiment
+
+Predictions at 7e2bf8c7 and 80c66587. Implementation at 00c4a329,
+corrected CPU pricing and final assertions at 8dfcfed4.
+The core and transfer probes run without ROM, SDK, host
+time or private inputs. The last command is a separate compatibility check.
+
+```sh
+cargo test --locked --release -p esp32s3 --test service --test stream
+tools/fetch-demo-assets.sh --no-linux
+ESP32SIM_ROM_DIR="$PWD/web/wasm/fw" cargo test --locked --release -p esp32s3 --test k150 normal_and_download -- --ignored
+```
+
+Use [service::attach](../esp32s3/src/service.rs) once before peripheral
+setup, after creating a clocked S3 or the [K150](k150.md). It installs
+the per-instruction model, sets reset defaults for cache ports, GDMA
+clock, reset and EOF mode, and returns a handle for CPU counters. Use
+`Timeline::default().run_to` with an absolute target in 240 MHz ticks.
+`bus.observations()` reports service completion, contention, cache
+events and SPI progress since reset. A run that stops for unavailable
+cache access or reports `unsupported` cannot support a timing conclusion.
+
+```rust
+use esp32s3::{board::k150, service, timeline::Timeline};
+let (mut machine, board) = k150::machine(Default::default());
+let mut profile = service::Profile::payload_only();
+profile.memory.flash.latency = 48; // experimental overhead in reference ticks
+let cpu = service::attach(&mut machine, profile).unwrap();
+// Load the ROM and flash before boot, as in esp32s3/tests/k150.rs.
+```
+
+## Results
+
+[Execution probes](../esp32s3/tests/service.rs) use hand-encoded instructions.
+Each duration below follows from the selected profile. CCOUNT continues
+through stalls. CPU and port prices overlap, so the next issue waits for
+both to finish.
+
+| Probe | Observed |
+| --- | --- |
+| IRAM at 240 MHz over 12 ticks | 12 narrow NOPs, 12 independent aligned loads or four jumps, with either three or 24 ticks per DMA beat |
+| IRAM at 40 MHz over 72 ticks | 12 narrow NOPs or four taken jumps |
+| GPIO interrupt while masked | Three jumps in 54 ticks. Unmasking then delayed the first handler instruction by 12 or 54 ticks at two or nine cycles per trap. An illegal instruction gave the same two delays with a different cause. |
+| IRQ during a cold flash fetch | An edge at tick 20 was pending by tick 24. Trap entry waited for the next issue at 192. CCOUNT reached 32 during the fill. |
+| Three-byte jump starting at byte 29 or 30 of a 32-byte flash line | One or two cold fills, then one or two hits. Switching CPU from 40 to 10 MHz at tick 24 kept the service deadline at tick 192 or 384. |
+| Two simultaneous loads from IRAM code | First service ended at tick 192. The second ended at 192 for the same flash line, 384 for another flash line, 240 for PSRAM. A separate warm ICache loop issued ten jumps during a DCache miss. |
+| PSRAM stores to five conflicting lines | With four assumed ways, the fifth evicted a dirty line. A 16, 32 or 64 byte line cost 24, 48 or 96 ticks per fill or eviction. |
+| Disabled cache, closed core port, invalid geometry | Diagnostic stop. Two virtual pages mapping one physical line shared a hit until invalidation. Chip reset dropped the outstanding stall. |
+
+[Transfer probes](../esp32s3/tests/stream.rs) drive the register interface.
+At 80 MHz APB and APB/2 SCLK one byte consumes 16 APB edges.
+
+| Probe | Observed |
+| --- | --- |
+| Eight-byte SPI3 TX | After edge one the first four bytes were immutable. Overwriting both words then changed only the second. Ownership returned after edge two. EOF reached CPU line 9 on edge two or 129 according to mode. SPI DONE reached line 5 on edge 129. Clearing pending status did not replay it. |
+| Seven-byte SPI3 RX | First four bytes reached RAM on edge 65. SPI DONE at 112 preceded final length, owner and successful EOF at 113. Stopping or resetting before a grant completed suppressed its write. |
+| Two eight-byte memory copies | After four grants, priority 9 had transferred eight bytes and priority 0 had transferred none. At equal priority each transferred four bytes. A later priority 9 SPI request preserved an already granted copy read across a CPU divider change. |
+| 32-byte PSRAM TX while executing a cold flash jump | A write to byte 16 at tick 48 changed the wire payload with contention enabled. Independent service had already read that byte. **The payload depends on the contention assumption.** |
+| Synthetic RX stress, first write scheduled 7919, 7920 or 7921 ticks after the fourth byte | The 169th byte fit at 7919 and overflowed at 7921. At 7920 it fit only if memory won the tie. **The outcome depends on event order.** Both loss cases raised errors without successful EOF. |
+
+The stress delay deliberately spans 165 byte times. It is an adversarial
+test of a finite queue, with no claim that a board sustains that latency.
+The [public ROM boot](../esp32s3/tests/k150.rs) reached Hello World and
+recorded both instruction fills and hits. It cannot determine the prices.
+
+## Where the model stops
+
+- The CPU executes an instruction and its functional memory effects at
+  issue. The model delays the **next** issue. It cannot resolve a race
+  inside an instruction, speculative fetch, exact pipeline or interrupt
+  latency, or stale CPU data after a DMA write. A diagnostic stop can
+  follow an already visible effect.
+- Shared I and D caches use physical tags, four assumed ways, round-robin
+  replacement, write allocation and one outstanding fill per cache. Supported
+  invalidations conservatively discard all tags in the affected cache.
+  Maintenance writebacks, prefetch, locking, bank conflicts and MMU
+  remapping during an outstanding grant are outside the experiment.
+- Accesses reserve service in request order. Internal SRAM is one resource.
+  Flash and PSRAM share another. Setting `memory.contention = false` removes
+  port queuing while retaining cache dependencies. Base prices are payload
+  floors for **selected** bus modes. They do not track MSPI register changes.
+  Vary `issue`, `taken_branch`, `trap`, memory prices and `wire_first` on
+  fresh machines before drawing any timing conclusion.
+- The GDMA arbiter covers SPI3 and paired memory copies. It rotates among
+  equal priorities on each grant. It stages one beat per copy and combines
+  the SPI FIFOs, packing bytes toward the consumer for register reads.
+  Descriptor reads and writeback have no separate service charge. A gated
+  channel can abandon a reservation without recovering its port time.
+  Other peripherals still use their existing transfer models.
+- SPI3 DMA covers byte-aligned, one-direction SDR data phases. Arm the link
+  before starting SPI. TX starts fetching on the SPI command and begins
+  shifting after its first grant. The board receives TX once at the end
+  and supplies RX once at the start. Bytes can survive a short TX phase.
+  Stop, reset or relink cancels active work. Restarting an appended chain,
+  pre-command prefetch, full duplex, exact FIFO partition movement and
+  recovery after overflow are unresolved. The affected transfer stops on loss.
+  The snapshot-only delay knob cannot be combined with this profile.
+
+## Reproduction details
+
+Tests ran on native macOS arm64 with rustc 1.100.1 and the locked
+dependencies. For the test suite, release LTO was off, codegen units
+16 and debug info off. No guest timings use host time. The optional
+FreeRTOS locks test in [the board guide](k150.md) still uses the
+batched scheduler. The ROM boot above exercises the new profile.
+
+SHA-256 of the inputs used for the service probes and the board boot
+follows. The source headers are from the ESP-IDF version linked above.
+
+```text
+4484bf8a69035ec42a731c58c64ada6fbd1f1618c5559409f134d9ea083f444f  trm.pdf
+9e92edd5e9835fb4bbefa829839d3cfbde4c7d2eb0f1987af9c4a153fa6f6dfa  extmem_reg.h
+38d0378340c6378732848616915fcfea0a2f5f6f6b10869c4a5b75deb38aa80c  gdma_reg.h
+2df49ba69f6fd9f65759b0dbc2065023386efe34833c28724ee28f12413be1c2  spi_reg.h
+83439de5edf634caa160c8ca925cc0867f04faa9b01ac3ef5d7970bba2ac6f3c  system_reg.h
+c0ce0f338d1de1bdc6efbef1591779a2a42c1ab7d759d3c6ae8ae63a7dd34cfd  esp32s3_rev0_rom.elf
+7efecb4df4463ece11ab286068a505ecd174f66fd4aacc53d887fcb9c18f0579  public/hello-bootloader.bin
+7f00b6c042a89b15b0cac534f82ed988caf29278ff5700b0c511eb1b5bb7c820  public/hello-ptable.bin
+d9142e72453e8b71f6903f4dd869a4ee09c34d94cfafcb4f4309f8d2bf9040c9  public/hello_world.bin
+```
+
+## Regression checks
+
+The release workspace suite at 8dfcfed4 passed 2,600 tests using
+`--include-ignored --skip external_` (40 filtered). The separately run
+K150 tests included the local lock probe. Both Clippy targets passed.
+The WebAssembly section check and 16 demos passed. The browser JIT
+dependency moved under its existing target condition in 035c01b3.
+Both Clippy targets and the native WebAssembly package tests were
+checked again after that manifest change.
+
+[Host CPU comparisons](evidence/s3-service/README.md) matched instruction
+counts and console hashes for all four workloads with the profile off.
+S3 Hello was slower on repeat. The final code took 0.46 s at the median
+versus 0.44 s for the upstream reference.

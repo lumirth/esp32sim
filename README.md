@@ -13,6 +13,8 @@ Use [the StickS3 K150 model](docs/k150.md) for a native board with
 PICO-1-N8R8 memory, boot straps, switching clocks, timed flash and SPI3,
 USB host states and routed devices. The guide includes independent tests,
 a small ESP-IDF probe, sensitivity results and unmodeled behavior.
+For CPU stalls, cache fills and competing DMA channels, use the
+[optional service profile](docs/s3-service.md) and its standalone probes.
 The generic S3 constructor retains the upstream timing defaults.
 
 ## Upstream overview
