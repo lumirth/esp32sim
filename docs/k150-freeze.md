@@ -46,3 +46,21 @@ wake time and causes even when the final pin level is identical.
 The workload identity and frame controls come from EX279. Record
 unsupported paths and residual ambiguity. A partial program, missing
 input or stopped model cannot count as evidence for a peripheral limit.
+
+### Local phase prediction
+
+The first pair changed residency at 80 MHz while preserving the
+callback count. Starting at ticks 240000 and 270000 gave different
+first-handler counts in each mode. Bisect that one bracket separately
+per mode using the count as the classification. Keep opposite endpoints
+without assuming global monotonicity. Expect a local flip between two
+adjacent ticks. If these differ across modes, cross-run the endpoints.
+A difference on identical inputs would rule out accelerated callback
+predictions there even if the total counter still agrees.
+
+For the service profile isolate the added flash latency, DMA beat,
+trap price and wire order before combining them. The EX276 model
+cannot assign production likelihoods. Look for different sampled
+ordering of first flash publication and clock change on slow units.
+Compare durations of the same underlying observations independently
+of any differences in the count of samples.
