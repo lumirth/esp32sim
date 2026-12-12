@@ -204,3 +204,41 @@ fn sub_cycle_phase_at_240_mhz() {
         }
     }
 }
+
+#[test]
+fn same_k150_current_pulse_can_fail_at_three_different_boundaries() {
+    use esp32s3::board::k150::{machine,Pad};
+    // I/C at 33 uA into 2 pF crosses 1.65 V at 100 ns (tick 24).
+    // Reverse at 150 ns. The digital high spans ticks 24..48. With
+    // another 2 pF the peak is only 1.2375 V and there is no crossing.
+    for (load,divider,mux,threshold,wire,irq,count) in [
+        (0.,0,0x9200,3,true,true,1),
+        (2.,0,0x9200,3,false,false,0),
+        (0.,3,0x9200,3,true,false,0),
+        (0.,0,0x9200,5,true,true,0),
+        (0.,3,0x1200,0,true,true,1),
+    ] {
+        let (mut m,shared) = machine(Default::default());
+        let unit = shared.borrow().unit();
+        m.bus.write32(SYS+0x60,divider).unwrap();
+        m.bus.write32(G5,mux).unwrap();
+        let mut pad = Pad { mv:0.,high:false,load_pf:load };
+        pad.segment(unit,&mut m.bus,0,36,33_000.).unwrap();
+        pad.segment(unit,&mut m.bus,36,71,-33_000.).unwrap();
+        m.bus.write32(GPIO+0x88,1<<13|1<<7).unwrap();
+        m.bus.write32(GPIO+0x4c,32).unwrap();
+        counter(&mut m,33,5);
+        m.bus.write32(PCNT,1<<18|1024|threshold).unwrap();
+        start(&mut m);
+        m.bus.observe_gpio(true);
+        tick(&mut m,24);
+        let events = m.bus.take_gpio_events();
+        assert_eq!(events.iter().any(|&(_,pin,v)| pin==5 && v),wire);
+        if wire {
+            assert!(events.contains(&(24,5,true)));
+            assert!(events.contains(&(48,5,false)));
+        }
+        assert_eq!(m.bus.periph.gpio.irq(),irq,"{load}/{divider}/{threshold}");
+        assert_eq!(m.bus.read32(PCNT+0x30).unwrap(),count);
+    }
+}
