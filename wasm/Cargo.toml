@@ -23,8 +23,10 @@ esp32p4 = { path = "../esp32p4" }
 esp32s31 = { path = "../esp32s31" }
 # the RV32 cores' JIT to WebAssembly, installed by web/wasm/jit.mjs
 riscv-rv32 = { path = "../riscv-rv32", features = ["wasm-jit-host"] }
-esp32sim-wasm-jit = { path = "../wasm-jit" }
 xtensa-lx7 = { path = "../xtensa-lx7" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+esp32sim-wasm-jit = { path = "../wasm-jit" }
 
 [features]
 # The inline data-cache probe of the timing model; it is emitted only once the model is switched on.
