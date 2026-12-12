@@ -36,3 +36,21 @@ for unrelated programs. Do not tune devices to get past a boot.
   each side of the boundary. Compare streams, counters and IRQ status.
   Use one changed input or fault per counterexample. Time cold boots
   separately from short tests and report only simulated conclusions.
+
+### Follow-up predictions
+
+Both sticky builds reached idle with no SPI in four simulated seconds.
+M5GFX 0.3.1 board_detect/m5/esp32s3.inl checks both PM1 pins under
+pulldown before reading ID 0x2050. Sheet 2 gives 2.2 kΩ pull-ups. Against
+45 kΩ nominal pulldowns the unloaded divider gives 0.953 VDD, above VIH.
+Expect G47/48 high against weak bias and low against a driven low, even
+after reset. G5 is the control. Check the electrical result independently
+of board detection. More than one missing behavior can prevent a frame.
+
+The first mixed run saw 120 hardware counts and 113 callbacks. The
+driver acquires APB_MAX on I²S enable (IDF i2s_std.c and i2s_common.c),
+so releasing CPU_MAX allows 80 MHz during playback. The initial 10 MHz
+expectation overlooked this lock. Sample PCNT on ISR entry to locate gaps,
+shift the train and omit the flash operation as a control. If programming
+with non-IRAM interrupts disabled explains the gaps, they should move
+with its busy interval and shrink without programming.
