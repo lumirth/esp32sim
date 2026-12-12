@@ -367,7 +367,11 @@ impl SocBus {
     /// A pending UART INT_ENA level also bounds it: it is counted in `tick`, not in the deferred work.
     pub fn next_deadline(&self) -> u64 {
         let work = self.tick_budget.saturating_sub(self.tick_pending).max(1) as u64;
-        self.ena_latency.deadline().map_or(work, |d| work.min(d))
+        let work = self.ena_latency.deadline().map_or(work, |d| work.min(d));
+        if let Some(r) = &self.periph.clock.rates {
+            return work.min(r.next_input().saturating_sub(self.cycles).max(1));
+        }
+        work
     }
 
     /// Size the per-page version table to the buffers. Call after replacing `flash` or `psram`.
@@ -541,6 +545,12 @@ impl SocBus {
     fn periph_write(&mut self, addr: u32, v: u32) {
         self.vq_backstop(addr);
         self.periph_write_inner(addr, v);
+        // A write can change the clock, enter sleep or arm an earlier event.
+        // End the current block and re-evaluate deadlines before the next one.
+        if let Some(r) = &mut self.periph.clock.rates {
+            r.wrote = true;
+            self.irq_dirty = true;
+        }
         // RMT TX3 DMA is staged at MMIO boundaries once DMA_ACCESS_EN is set; one bit
         // test keeps every other write on main's path.
         if self.periph.rmt.ch[3].conf0 & (1 << 25) != 0 { self.rmt_dma_write(addr & !3, v); }
@@ -936,6 +946,7 @@ impl Bus for SocBus {
     fn begin_timing_batch(&mut self, core: usize, now: u64) {
         self.cache_resource.core = core.min(1);
         self.cache_resource.cursor = now;
+        if let Some(r) = &mut self.periph.clock.rates { r.wrote = false; }
     }
     #[inline(always)]
     fn block_break(&self) -> bool { self.irq_dirty || (self.approximate_cache_yield_miss && self.approximate_cache_pending != 0) }
@@ -961,8 +972,14 @@ impl Bus for SocBus {
             let mut delta = r.elapsed(cycles);
             let mut changed = 0;
             while delta > 0 {
-                let chunk = delta.min(1 << 30) as u32;
+                // An edge can fall between CPU clocks. Deliver every transition even
+                // if a later one restores the same input before the next instruction.
+                let chunk = delta.min(self.next_deadline()) as u32;
                 changed |= self.advance_reference(chunk);
+                if self.periph.clock.rates.as_ref().unwrap().next_input() <= self.cycles {
+                    self.deliver_inputs();
+                    changed |= u32::from(self.irq_dirty);
+                }
                 delta -= u64::from(chunk);
             }
             return changed;

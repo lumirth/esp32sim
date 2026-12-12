@@ -112,6 +112,11 @@ impl esp_soc::SocBus for SocBus {
         self.periph.wifi.link.receive_relay_frame(frame)
     }
     fn cycles(&self) -> u64 { self.cycles }
+    fn interleave_ready_cores(&self) -> bool { self.periph.clock.rates.is_some() }
+    fn timing_boundary(&self) -> bool { self.periph.clock.rates.as_ref().is_some_and(|r| r.wrote) }
+    fn cpu_cycles(&self) -> u64 {
+        self.periph.clock.rates.as_ref().map_or(self.cycles, |r| r.active)
+    }
     fn cpu_cycles_for_bus(&self, delta: u64) -> u64 {
         self.periph.clock.rates.as_ref().map_or(delta, |r| r.cpu_budget(delta))
     }
@@ -224,7 +229,7 @@ impl esp_soc::SocBus for SocBus {
         p.rtc.ram.write(0x38, cause | (cause << 6));
         if let Some(r) = old.clock.rates {
             p.configure_clocks(r.inputs);
-            p.clock.rates.as_mut().unwrap().inherit_rtc(&r);
+            p.clock.rates.as_mut().unwrap().inherit_timeline(*r);
         }
         p.rtc.ram.write(0x98, 0);                       // watchdog disarmed by the reset; the ROM re-arms it
         if p.usb_phy_to_otg() { p.route_usb_phy(); }    // RTC_CNTL_USB_CONF survives the reset, and with it the PHY's owner

@@ -2,6 +2,7 @@
 use emu_core::Bus as _;
 use esp32s3::board::k150::{machine, Inputs};
 use esp_soc::SocBus as _;
+use esp32s3::timeline::Timeline;
 
 #[test]
 fn package_and_reset_straps() {
@@ -23,7 +24,7 @@ fn package_and_reset_straps() {
 #[ignore = "needs the S3 mask ROM and hello images from tools/fetch-demo-assets.sh"]
 fn normal_and_download_rom_boot() {
     let dir = std::path::PathBuf::from(std::env::var_os("ESP32SIM_ROM_DIR").expect("set ESP32SIM_ROM_DIR to web/wasm/fw"));
-    for download in [true,false] {
+    for (download,priced) in [(true,false),(false,false),(false,true)] {
         let (mut m,_) = machine(Inputs { download,..Default::default() });
         m.load_rom(&std::fs::read(dir.join("esp32s3_rev0_rom.elf")).unwrap()).unwrap();
         for (offset,name) in [(0,"hello-bootloader.bin"),(0x8000,"hello-ptable.bin"),(0x10000,"hello_world.bin")] {
@@ -31,10 +32,15 @@ fn normal_and_download_rom_boot() {
         }
         m.console.capture = true;
         m.console.mask = 3;
+        let mut time = if priced {
+            m.set_cost_model(Box::new(esp32s3::ApproximateCostModel::default())).unwrap();
+            Timeline::default()
+        } else { Timeline::batched(&mut m,2,64).unwrap() };
         m.boot_rom();
         let message = if download { "waiting for download" } else { "Hello world" };
         for _ in 0..100 {
-            m.run(500_000);
+            let until = m.bus.cycles + 2_400_000;
+            time.run_to(&mut m,until).unwrap();
             if String::from_utf8_lossy(&m.console.uart0).contains(message) { break; }
         }
         let text = String::from_utf8_lossy(&m.console.uart0);
@@ -54,11 +60,13 @@ fn external_freertos_locks_and_independent_counters() {
     }
     m.console.capture = true;
     m.console.mask = 3;
+    let mut time = Timeline::batched(&mut m,1,64).unwrap();
     m.boot_rom();
     let mut last: Option<[u64;6]> = None;
     for (msg,index) in [("window both",0),("window apb",3),("window idle",2),("locks done",0)] {
         for _ in 0..600 {
-            m.run(100_000);
+            let until = m.bus.cycles + 240_000;
+            time.run_to(&mut m,until).unwrap();
             if String::from_utf8_lossy(&m.console.uart0).contains(msg) { break; }
         }
         let out = String::from_utf8_lossy(&m.console.uart0);

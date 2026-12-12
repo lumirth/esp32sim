@@ -72,6 +72,9 @@ pub(crate) struct Rates {
     pub inputs: Oscillators,
     pub cpu_hz: u64,
     pub apb_hz: u64,
+    pub active: u64,
+    pub wrote: bool,
+    pub inputs_due: std::collections::VecDeque<(u64,u8,Option<bool>)>,
     cpu_frac: u64,
     apb_frac: u64,
     phase: [u64; 3],
@@ -82,10 +85,15 @@ pub(crate) struct Rates {
 }
 impl Rates {
     pub fn new(inputs: Oscillators) -> Self {
-        Self { inputs, cpu_hz: 40_000_000, apb_hz: 40_000_000, cpu_frac: 0, apb_frac: 0,
+        Self { inputs, cpu_hz: 40_000_000, apb_hz: 40_000_000, active: 0, wrote: false, inputs_due: Default::default(), cpu_frac: 0, apb_frac: 0,
             phase: [0; 3], rtc_cfg: 0, cal: Default::default(), sleep_start: None, residency: [0; 6] }
     }
-    pub fn inherit_rtc(&mut self, old: &Self) { self.phase = old.phase; }
+    pub fn inherit_timeline(&mut self, old: Self) {
+        self.phase = old.phase;
+        self.active = old.active;
+        self.inputs_due = old.inputs_due;
+    }
+    pub fn next_input(&self) -> u64 { self.inputs_due.front().map_or(u64::MAX, |e| e.0) }
     pub fn configure(&mut self, system: u32, pll: u32, rtc: u32) {
         self.rtc_cfg = rtc;
         let hz = match system >> 10 & 3 {
@@ -102,6 +110,7 @@ impl Rates {
         }
     }
     pub fn elapsed(&mut self, cycles: u32) -> u64 {
+        self.active += u64::from(cycles);
         let scaled = u64::from(cycles) * CPU_HZ + self.cpu_frac;
         self.cpu_frac = scaled % self.cpu_hz;
         let elapsed = scaled / self.cpu_hz;
@@ -184,20 +193,27 @@ impl crate::bus::SocBus {
         let high = rtc.ram.read(8);
         let alarm = u64::from(high & 0xffff) << 32 | u64::from(rtc.ram.read(4));
         let armed = enables & 8 != 0 && high & (1 << 16) != 0;
-        let pins = &self.periph.gpio;
-        let gpio = enables & 4 != 0 && (0..pins.pins).any(|n| {
+        let gpio_active = |pins: &esp_periph::Gpio| enables & 4 != 0 && (0..pins.pins).any(|n| {
             let cfg = pins.pin[n as usize];
             cfg & (1 << 10) != 0 && match cfg >> 7 & 7 { 4 => !pins.level(n), 5 => pins.level(n), _ => false }
         });
         let start = *r.sleep_start.get_or_insert(rtc.slow_ticks);
         let minimum = start + u64::from(rtc.ram.read(0x2c) >> 8 & 255);
-        let target = if gpio { minimum } else if armed { alarm.max(minimum) } else { u64::MAX };
+        let target = if gpio_active(&self.periph.gpio) { minimum } else if armed { alarm.max(minimum) } else { u64::MAX };
         let edges = target.saturating_sub(rtc.slow_ticks).min(rtc.sleep_watchdog_edges());
-        let until = until.min(self.board.next_deadline().unwrap_or(u64::MAX));
+        let until = until.min(r.next_input()).min(self.board.next_deadline().unwrap_or(u64::MAX));
         let delta = until.saturating_sub(self.cycles).min(r.until_slow(if single_edge { edges.min(1) } else { edges }));
         self.cycles += delta;
         self.board.advance_to(self.cycles);
         rtc.tick(r.slow(delta));
+        self.irq_dirty |= esp_soc::gpio::drain_board_inputs(&mut *self.board, &mut self.periph.gpio, &mut self.gpio_events, self.cycles);
+        self.deliver_inputs();
+        // The host trace and wake logic see the pin. PCNT has no digital
+        // clocks here and must not replay these edges on its next active tick.
+        self.periph.gpio.input_changes.clear();
+        let gpio = gpio_active(&self.periph.gpio);
+        let rtc = &mut self.periph.rtc;
+        let r = self.periph.clock.rates.as_mut().unwrap();
         if self.board.take_reset_request() {
             rtc.sw_reset = true;
             rtc.reset_cause = 1;
@@ -211,7 +227,7 @@ impl crate::bus::SocBus {
         }
         let cause = u32::from(armed && rtc.slow_ticks >= alarm) << 3 | u32::from(gpio) << 2;
         let woke = rtc.slow_ticks >= minimum && rtc.wake_light_sleep(cause);
-        if woke { r.sleep_start = None; }
+        if woke { r.sleep_start = None; self.irq_dirty = true; self.refresh_tick_budget(); }
         self.finish_flash();
         if woke && power_down { self.flash_power(true); }
         if woke { cause } else { 0 }

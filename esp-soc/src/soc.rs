@@ -166,6 +166,13 @@ pub trait SocBus: Bus {
     /// At most 64 frames may await delivery; a full queue returns an error without changing it.
     fn receive_ethernet_frame(&mut self, _frame: &[u8]) -> Result<(), String> { Err("this chip has no Ethernet transport".into()) }
     fn cycles(&self) -> u64;
+    /// Shared CPU edges since start. Unlike reference time, this stops in light sleep.
+    /// Core-ready times and resource occupancy are denominated in these edges.
+    fn cpu_cycles(&self) -> u64 { self.cycles() }
+    /// When another core can issue now, give it a turn before a second instruction.
+    fn interleave_ready_cores(&self) -> bool { false }
+    /// A register access invalidated the assumptions used to size this batch.
+    fn timing_boundary(&self) -> bool { false }
     /// Convert a positive bus-reference interval to CPU clocks, rounding up to
     /// the first CPU boundary at/after it. Fixed-clock chips compile to identity.
     #[inline]

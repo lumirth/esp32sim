@@ -75,7 +75,7 @@ impl<B: Bus> Bus for RecordingBus<'_, B> {
 }
 
 impl<S: Soc> Machine<S> {
-    pub(super) fn run_approximate_jit_frontiers(&mut self, max_insns: u64) -> Stop {
+    pub(super) fn run_approximate_jit_frontiers(&mut self, max_insns: u64, pause: impl Fn(&S::Bus) -> bool) -> Stop {
         let (cpi, quantum) = self.approximate_jit_timing.unwrap();
         self.stub_bloom = self.stubs.keys().chain(S::function_hooks(&self.bus)).fold(0, |m, &pc| m | pc_bit(pc));
         self.probe_bloom = self.fn_probes.keys().fold(0, |m, &pc| m | pc_bit(pc));
@@ -90,8 +90,8 @@ impl<S: Soc> Machine<S> {
         let mut instructions = 0;
         loop {
             if instructions >= max_insns { self.drain_console(); return Stop::MaxInsns; }
-            if let Err(stop) = self.settle_modeled_time(&mut on, trace, force_idle) { self.drain_console(); return stop; }
-            let now = self.bus.cycles();
+            if let Err(stop) = self.settle_modeled_time(&mut on, trace, force_idle, &pause) { self.drain_console(); return stop; }
+            let now = self.bus.cpu_cycles();
             let Some(core) = (0..S::CORES)
                 .filter(|&i| on[i] && (force_idle || !self.cores[i].waiting() || self.cores[i].irq_pending()))
                 .filter(|&i| self.model_ready_at[i] <= now)
@@ -102,13 +102,19 @@ impl<S: Soc> Machine<S> {
             let solo = blocks && self.vq_max > 1 && self.bus.can_defer() && (0..S::CORES).all(|i| i == core || !on[i] || (self.cores[i].waiting() && !self.cores[i].irq_pending()));
             let mut cycles = u64::from(if solo { quantum.max(4096) } else { quantum }) * u64::from(cpi);
             if let Some(delta) = self.bus.next_deadline() { cycles = cycles.min(delta.max(1)); }
-            if let Some(&(at, _)) = self.script.events.get(self.script.pos) { cycles = cycles.min(at.saturating_sub(now).max(1)); }
+            if let Some(&(at, _)) = self.script.events.get(self.script.pos) { cycles = cycles.min(self.cpu_until(at)); }
             for (i, &enabled) in on.iter().enumerate().take(S::CORES) {
-                if i != core && enabled && self.model_ready_at[i] > now {
+                if i == core || !enabled { continue; }
+                if self.model_ready_at[i] > now {
                     cycles = cycles.min(self.model_ready_at[i] - now);
+                } else if self.bus.interleave_ready_cores() && (force_idle || !self.cores[i].waiting() || self.cores[i].irq_pending()) {
+                    // A host stop must not be necessary for the peer to publish a store.
+                    cycles = cycles.min(u64::from(cpi));
+                } else if let Some(wake) = self.cores[i].cycles_until_wake() {
+                    cycles = cycles.min(wake.max(1));
                 }
             }
-            cycles = cycles.min(self.max_cycles - now);
+            cycles = cycles.min(self.cpu_until(self.max_cycles));
             let budget = cycles.div_ceil(u64::from(cpi)).max(1) as u32;
             // Keep cheap blocks together. A priced memory access yields immediately after its
             // block, exposing the stall to the other CPU without settling devices per ALU block.
@@ -142,7 +148,7 @@ impl<S: Soc> Machine<S> {
                 retired += slots;
                 spent += u64::from(slots) * u64::from(cpi) + u64::from(extra);
                 let penalty = self.bus.take_timing_penalty();
-                if penalty != 0 || spent >= cycles || self.cores[core].waiting() || deferred { break penalty; }
+                if penalty != 0 || spent >= cycles || self.bus.timing_boundary() || self.cores[core].waiting() || deferred { break penalty; }
             };
             if solo { self.bus.set_defer(false); }
             self.cores[core].advance_cycles(penalty.saturating_add(extras));
@@ -153,7 +159,7 @@ impl<S: Soc> Machine<S> {
         }
     }
 
-    pub(super) fn run_modeled(&mut self, max_insns: u64) -> Stop {
+    pub(super) fn run_modeled(&mut self, max_insns: u64, pause: impl Fn(&S::Bus) -> bool) -> Stop {
         if let Some(stop) = &self.model_stop { return stop.clone(); }
         self.stub_bloom = self.stubs.keys().chain(S::function_hooks(&self.bus)).fold(0, |mask, &pc| mask | pc_bit(pc));
         self.probe_bloom = self.fn_probes.keys().fold(0, |mask, &pc| mask | pc_bit(pc));
@@ -169,12 +175,12 @@ impl<S: Soc> Machine<S> {
                 self.model_stop = Some(stop.clone()); self.drain_console(); return stop;
             }
             if events >= max_insns { self.drain_console(); return Stop::MaxInsns; }
-            if let Err(stop) = self.settle_modeled_time(&mut on, trace, force_idle) {
+            if let Err(stop) = self.settle_modeled_time(&mut on, trace, force_idle, &pause) {
                 if matches!(stop, Stop::CostModelLifecycle { .. }) { self.model_stop = Some(stop.clone()); }
                 self.drain_console(); return stop;
             }
 
-            let now = self.bus.cycles();
+            let now = self.bus.cpu_cycles();
             let Some(core) = (0..S::CORES)
                 .filter(|&i| on[i] && (force_idle || !self.cores[i].waiting() || self.cores[i].irq_pending()))
                 .filter(|&i| self.model_ready_at[i] <= now)
@@ -201,7 +207,7 @@ impl<S: Soc> Machine<S> {
             self.model_ready_at[core] = ready;
             events += 1;
 
-            if let Err(stop) = self.settle_modeled_time(&mut on, trace, force_idle) {
+            if let Err(stop) = self.settle_modeled_time(&mut on, trace, force_idle, &pause) {
                 if matches!(stop, Stop::CostModelLifecycle { .. }) { self.model_stop = Some(stop.clone()); }
                 self.drain_console(); return stop;
             }
@@ -218,7 +224,7 @@ impl<S: Soc> Machine<S> {
                     if self.core_held[i] {
                         self.core_held[i] = false;
                         S::reset_core_with_bus(&mut self.cores[i], &mut self.bus, i);
-                        self.model_ready_at[i] = self.bus.cycles();
+                        self.model_ready_at[i] = self.bus.cpu_cycles();
                         if trace { eprintln!("          ** core{} released from reset", i); }
                         let facts = LifecycleFacts { kind: LifecycleKind::CoreReset(i), chip: S::NAME, cores: S::CORES, cpu_hz: S::CPU_HZ };
                         if let Some(model) = &mut self.cost {
@@ -232,15 +238,21 @@ impl<S: Soc> Machine<S> {
         None
     }
 
+    /// Only host and script deadlines are absolute reference timestamps.
+    fn cpu_until(&self, at: u64) -> u64 {
+        if at == u64::MAX { return at; }
+        self.bus.cpu_cycles_for_bus(at.saturating_sub(self.bus.cycles())).max(1)
+    }
+
     /// Advance the shared device horizon until at least one active core can start an event.
-    fn settle_modeled_time(&mut self, on: &mut [bool; 4], trace: bool, force_idle: bool) -> Result<(), Stop> {
+    fn settle_modeled_time(&mut self, on: &mut [bool; 4], trace: bool, force_idle: bool, pause: &impl Fn(&S::Bus) -> bool) -> Result<(), Stop> {
         loop {
             if let Some(stop) = self.refresh_modeled_core_states(on, trace) { return Err(stop); }
             self.after_round_rest();
             self.refresh_irq();
             if self.bus.sw_reset() { return Err(Stop::SwReset); }
-            let now = self.bus.cycles();
-            if now >= self.max_cycles { return Err(Stop::Halted); }
+            let now = self.bus.cpu_cycles();
+            if self.bus.cycles() >= self.max_cycles || pause(&self.bus) { return Err(Stop::Halted); }
 
             if let Some(stop) = self.observe_idle_pcs(&on[..S::CORES]) { return Err(stop); }
             let next_core = (0..S::CORES)
@@ -255,7 +267,7 @@ impl<S: Soc> Machine<S> {
                 target = Some(target.map_or(deadline, |current| current.min(deadline)));
             }
             if let Some(&(deadline, _)) = self.script.events.get(self.script.pos) {
-                let deadline = deadline.max(now.saturating_add(1));
+                let deadline = now.saturating_add(self.cpu_until(deadline));
                 target = Some(target.map_or(deadline, |current| current.min(deadline)));
             }
             for (i, &enabled) in on.iter().enumerate().take(S::CORES) {
@@ -266,7 +278,7 @@ impl<S: Soc> Machine<S> {
                     }
                 }
             }
-            let Some(target) = target.map(|target| target.min(self.max_cycles)) else { return Err(Stop::Halted); };
+            let Some(target) = target.map(|target| target.min(now.saturating_add(self.cpu_until(self.max_cycles)))) else { return Err(Stop::Halted); };
             if target <= now { return Err(Stop::Halted); }
             self.advance_modeled_time(target, on);
         }
@@ -284,8 +296,8 @@ impl<S: Soc> Machine<S> {
                 self.model_ready_at[i] = target;
             }
         }
-        while self.bus.cycles() < target {
-            let step = (target - self.bus.cycles()).min(u32::MAX as u64);
+        while self.bus.cpu_cycles() < target {
+            let step = (target - self.bus.cpu_cycles()).min(u32::MAX as u64);
             self.after_round(step);
         }
     }
@@ -339,7 +351,7 @@ impl<S: Soc> Machine<S> {
         if self.exceptions >= self.dbg.stop_after_exceptions { return Err(Stop::Exceptions(self.exceptions)); }
 
         let facts = ExecutionFacts { core, outcome, accesses: &accesses };
-        let result = self.cost.as_mut().expect("modeled path requires an attached model").cycles_at(&facts, self.bus.cycles());
+        let result = self.cost.as_mut().expect("modeled path requires an attached model").cycles_at(&facts, self.bus.cpu_cycles());
         self.model_accesses = accesses;
         match result {
             Ok(0) => Err(Stop::CostModel { core, pc, reason: "cost model returned zero cycles".into() }),

@@ -284,13 +284,15 @@ impl<S: Soc> Machine<S> {
     pub fn set_approximate_jit_frontiers(&mut self, enabled: bool) -> Result<(), String> {
         if self.approximate_jit_timing.is_none() || self.insns() != 0 { return Err("configure JIT timing before frontiers and before execution".into()); }
         self.approximate_jit_frontiers = enabled;
-        self.model_ready_at.fill(self.bus.cycles());
+        self.model_ready_at.fill(self.bus.cpu_cycles());
         Ok(())
     }
     /// Whether the approximate scheduler owns instruction and memory prices.
     pub fn has_approximate_jit_timing(&self) -> bool { self.approximate_jit_timing.is_some() }
     /// Whether either timing model owns scheduling.
     pub fn has_timing_model(&self) -> bool { self.cost.is_some() || self.approximate_jit_timing.is_some() }
+    /// Whether each core retains its own outstanding work across host stops.
+    pub fn has_independent_timing(&self) -> bool { self.cost.is_some() || self.approximate_jit_frontiers }
     /// Uniform CPI and deadline-bounded instruction batches for an explicitly rough JIT experiment.
     /// Within-batch memory ordering and memory latency are not modeled by this setting.
     pub fn set_approximate_jit_timing(&mut self, cpi: u32, quantum: u32) -> Result<(), String> {
@@ -413,7 +415,7 @@ impl<S: Soc> Machine<S> {
         }
         for (i, c) in self.cores.iter_mut().enumerate() { S::reset_core_with_bus(c, &mut self.bus, i); if i > 0 { self.core_held[i] = true; } }
         self.reboots += 1;
-        self.model_ready_at.fill(self.bus.cycles());
+        self.model_ready_at.fill(self.bus.cpu_cycles());
         if let Some(model) = &mut self.cost {
             let facts = LifecycleFacts { kind: LifecycleKind::ChipReset, chip: S::NAME, cores: S::CORES, cpu_hz: S::CPU_HZ };
             if let Err(reason) = model.lifecycle(&facts) {
@@ -648,11 +650,8 @@ impl<S: Soc> Machine<S> {
 
     /// Run the native scheduler until a persistent bus condition needs host service.
     /// Returns Halted at a scheduling boundary, before starting another round. Unlike
-    /// run_until_cycle this schedules both cores. No instruction cost model is applied.
+    /// run_until_cycle this schedules both cores. Priced work survives a pause.
     pub fn run_until(&mut self, max_insns: u64, pause: impl Fn(&S::Bus) -> bool) -> Stop {
-        if self.has_timing_model() {
-            return Stop::CostModelLifecycle { kind: LifecycleKind::Attach, reason: "run_until requires unmodeled execution".into() };
-        }
         self.run_inner(max_insns, pause)
     }
 
@@ -666,7 +665,7 @@ impl<S: Soc> Machine<S> {
             self.quantum = quantum;
             return stop;
         }
-        if self.cost.is_some() { self.run_modeled(max_insns) } else if self.approximate_jit_frontiers { self.run_approximate_jit_frontiers(max_insns) } else if self.approximate_jit_timing.is_some() { self.run_unmodeled::<true>(max_insns, pause) } else { self.run_unmodeled::<false>(max_insns, pause) }
+        if self.cost.is_some() { self.run_modeled(max_insns, pause) } else if self.approximate_jit_frontiers { self.run_approximate_jit_frontiers(max_insns, pause) } else if self.approximate_jit_timing.is_some() { self.run_unmodeled::<true>(max_insns, pause) } else { self.run_unmodeled::<false>(max_insns, pause) }
     }
 
     /// The complete unmodelled core-0 quantum a browser-side straight-line block may retire at
