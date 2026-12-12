@@ -104,7 +104,8 @@ fn cache_controls_and_physical_aliases() {
         m.cores[0].set_ar(2,D);
         m.bus.write32(MMU+4,0).unwrap();
         install(&mut m,Profile::payload_only()).unwrap();
-        until(&mut m,198);
+        until(&mut m,192);
+        assert_eq!(m.cores[0].pc,PC+3,"invalidate the line before the alias load issues");
         m.cores[0].set_ar(2,D+0x10000);
         if invalidate { m.bus.write32(EXT+0x28,1).unwrap(); }
         until(&mut m,204);
@@ -115,7 +116,7 @@ fn cache_controls_and_physical_aliases() {
 
 #[test]
 fn concurrent_loads_share_fills_and_serial_port() {
-    for (page,expected,fills) in [(0,195,1),(1,387,2),(0x8000,243,2)] {
+    for (page,expected,fills) in [(0,192,1),(1,384,2),(0x8000,240,2)] {
         let mut m = chip(LOAD);
         m.bus.write32(MMU+4,page).unwrap();
         m.bus.load_bytes(0x40000400,LOAD).unwrap();
@@ -126,7 +127,7 @@ fn concurrent_loads_share_fills_and_serial_port() {
         m.cores[1].set_ar(2,D+0x10000);
         until(&mut m,12);
         let s = m.bus.observations().unwrap();
-        assert_eq!(s.ready,[195,expected]);
+        assert_eq!(s.ready,[192,expected]);
         assert_eq!(s.fills,[fills,0]);
         until(&mut m,204);
         assert_eq!(model.stats().events,[2,if page == 0 {2} else {1}]);
@@ -167,7 +168,7 @@ fn psram_write_allocate_and_dirty_conflict_vary_with_line_size() {
             let s = m.bus.observations().unwrap();
             let evicted = u64::from(index == 4);
             assert_eq!(s.writebacks,evicted);
-            assert_eq!(s.ready[0]-start,3+ticks*(1+evicted));
+            assert_eq!(s.ready[0]-start,ticks*(1+evicted));
             until(&mut m,s.ready[0].next_multiple_of(6));
         }
     }
@@ -187,4 +188,48 @@ fn reboot_drops_pending_service_and_restores_cache_port_defaults() {
     assert_eq!(m.bus.read32(0x6003f060).unwrap() & 8,8);
     assert_eq!(m.bus.read32(SYS+0x1c).unwrap() & 64,0);
     assert_eq!(m.bus.read32(SYS+0x24).unwrap() & 64,64);
+}
+
+// tests/fixtures/{sram,opcode}-cost-receipt.json. The narrow evidence
+// covers independent aligned loads, straight-line issue and direct jumps.
+// Charging an 80 MHz DMA grant for every IRAM fetch would triple NOP cost.
+#[test]
+fn dma_prices_do_not_throttle_independent_lx7_issue_at_240_mhz() {
+    for dma_ticks in [3,24] {
+        for (code,count) in [(&[0x3d,0xf0].repeat(12)[..],12),(&LOAD[..3].repeat(12)[..],12),(J,4)] {
+            let mut m = chip(code);
+            m.bus.write32(SYS+0x60,1<<10).unwrap();
+            m.bus.write32(SYS+0x10,2).unwrap();
+            m.cores[0].set_ar(2,0x3fc90100);
+            let mut profile = Profile::payload_only();
+            profile.dma_sram.cycles_per_beat = dma_ticks;
+            let model = install(&mut m,profile).unwrap();
+            until(&mut m,12);
+            assert_eq!(model.stats().events[0],count,"keep CPU SRAM issue independent of DMA beat prices");
+            assert_eq!(model.stats().traps,0);
+        }
+    }
+}
+
+#[test]
+fn interrupt_latches_during_cold_fetch_and_waits_for_issue() {
+    let mut m = chip(J);
+    m.bus.flash[..3].copy_from_slice(J);
+    m.cores[0].pc = I;
+    let model = install(&mut m,Profile::payload_only()).unwrap();
+    m.bus.gpio_set_input(5,false);
+    m.bus.write32(0x60004088,1<<13 | 3<<7).unwrap();
+    m.bus.write32(0x600c2040,9).unwrap();
+    m.cores[0].ps = 0;
+    m.cores[0].vecbase = PC;
+    m.cores[0].intenable = 1<<9;
+    m.bus.schedule_gpio(20,5,Some(true)).unwrap();
+    until(&mut m,24);
+    assert_ne!(m.cores[0].interrupt & (1<<9),0);
+    until(&mut m,192);
+    assert_eq!(model.stats().traps,0);
+    assert_eq!(m.cores[0].ccount,32);
+    until(&mut m,210);
+    assert_eq!(m.cores[0].pc,PC+0x300);
+    assert_eq!(model.stats().traps,1);
 }

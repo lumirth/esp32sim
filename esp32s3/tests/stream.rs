@@ -136,7 +136,7 @@ fn exact_overrun_boundary_depends_on_event_order() {
     for delay in [7919,7920,7921] {
         for wire_first in [true,false] {
             let mut p = Profile { wire_first, ..Profile::payload_only() };
-            p.memory.internal.cycles_per_beat = delay;
+            p.dma_sram.cycles_per_beat = delay;
             let (mut m,_) = link(false,169,p);
             m.bus.write32(SPI,START).unwrap();
             step(&mut m,169*16+1,false);
@@ -214,7 +214,7 @@ fn prefetched_tail_survives_another_phase_and_memory_overwrite() {
 #[test]
 fn starvation_descriptor_errors_and_unmodelled_modes_are_distinct() {
     let mut p = Profile::payload_only();
-    p.memory.internal.latency = 300;
+    p.dma_sram.latency = 300;
     let (mut m,d) = link(true,8,p);
     m.bus.write32(SPI,START).unwrap();
     step(&mut m,181,false);

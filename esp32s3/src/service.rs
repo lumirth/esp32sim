@@ -13,28 +13,34 @@ pub struct Profile {
     pub issue: u32,
     pub taken_branch: u32,
     pub trap: u32,
+    /// CPU service prices. Flash and PSRAM prices also apply to DMA.
     pub memory: MemoryConfig,
+    /// DMA transfer unit on internal RAM, independent of LX7 issue.
+    pub dma_sram: MemoryPrice,
     /// At a simultaneous wire and memory boundary, consume the wire edge first.
     pub wire_first: bool,
 }
 
 impl Profile {
     /// Hypothetical quad SDR and octal DDR payloads, both at 80 MHz.
-    /// Internal accesses assume one 32-bit beat per 80 MHz clock.
+    /// CPU SRAM accesses add zero service in the absence of contention,
+    /// following the independent-load case in tests/fixtures/sram-cost-receipt.json.
+    /// DMA assumes one 32-bit internal beat per 80 MHz clock.
     pub fn payload_only() -> Self {
         Self { issue: 1, taken_branch: 3, trap: 3, wire_first: false,
+            dma_sram: MemoryPrice { latency: 0, bytes_per_beat: 4, cycles_per_beat: 3 },
             memory: MemoryConfig {
                 flash: MemoryPrice { latency: 0, bytes_per_beat: 1, cycles_per_beat: 6 },
                 psram: MemoryPrice { latency: 0, bytes_per_beat: 2, cycles_per_beat: 3 },
-                internal: MemoryPrice { latency: 0, bytes_per_beat: 4, cycles_per_beat: 3 },
                 contention: true, ..Default::default()
             }
         }
     }
 }
 
-/// Install before peripheral setup or execution. Sets S3 cache port and EOF reset defaults. The returned handle reports core issue costs
-/// alone. Service stalls are observable separately on the bus.
+/// Install before peripheral setup or execution. Sets S3 cache port and
+/// GDMA reset defaults. The returned handle reports core issue costs alone.
+/// Service stalls are observable separately on the bus.
 pub fn attach(m: &mut Machine, profile: Profile) -> Result<ApproximateCostModel, String> {
     if m.bus.periph.clock.rates.is_none() { return Err("call enable_clocks before service::attach".into()); }
     if [profile.issue, profile.taken_branch, profile.trap].contains(&0) {
@@ -178,7 +184,7 @@ impl Service {
     }
 
     pub fn dma(&mut self, now: u64, kind: MemoryKind, bytes: u32) -> u64 {
-        let price = if kind == MemoryKind::Psram { self.profile.memory.psram } else { self.profile.memory.internal };
+        let price = if kind == MemoryKind::Psram { self.profile.memory.psram } else { self.profile.dma_sram };
         let charge = self.memory.reserve(now,kind,bytes,price.cycles(bytes).max(1));
         self.stats.dma_wait_ticks += charge.wait_cycles;
         charge.finish
