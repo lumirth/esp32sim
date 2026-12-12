@@ -24,6 +24,8 @@ pub struct SpiPins {
 
 /// What a board does with the SoC's pin-level activity.
 pub trait BoardModel {
+    /// Board power transitions are distinct from a software reset.
+    fn processor_power(&self) -> ProcessorPower { ProcessorPower::Running }
     fn name(&self) -> &'static str;
     /// GPIO output level changes, in order.
     fn gpio_changes(&mut self, _changes: &[(u8, bool)]) {}
@@ -178,6 +180,16 @@ pub trait BoardModel {
 }
 
 pub type Board = Box<dyn BoardModel>;
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum ProcessorPower {
+    Running,
+    Off,
+    /// Supply restored, reset still asserted.
+    Starting,
+    /// Release reset with these boot straps.
+    ColdStart(u32),
+}
 
 /// A bare module: nothing on the pins, console only.
 pub struct NoBoard;

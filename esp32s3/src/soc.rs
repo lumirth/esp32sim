@@ -206,7 +206,17 @@ impl esp_soc::SocBus for SocBus {
         self.flush_ticks();
         self.cancel_spi2_timing();
         if let Some(s) = &mut self.service { s.reset(); }
-        let cause = self.periph.rtc.reset_cause;
+        use esp_soc::board::ProcessorPower;
+        let power = self.board.processor_power();
+        let cold = matches!(power,ProcessorPower::ColdStart(_));
+        let cause = if cold { 1 } else { self.periph.rtc.reset_cause };
+        if cold {
+            // One deterministic fill for indeterminate volatile contents.
+            self.sram.fill(0);
+            self.psram.fill(0);
+            self.rtc_fast.fill(0);
+            self.rtc_slow.fill(0);
+        }
         let mut old = std::mem::replace(&mut self.periph, periph::Peripherals::new(mac));
         if self.service.is_some() { crate::service::reset_ports(&mut self.periph); }
         let sd_base = old.sd_cycle_base + old.clock_cycles();
@@ -220,7 +230,8 @@ impl esp_soc::SocBus for SocBus {
         p.rtc.analog = old.rtc.analog;
         p.rtc.analog.set_stream_clock_offset(self.cycles); // ticks flushed; the new peripheral clock starts at zero
         p.gpio.restore_external(&old.gpio);
-        p.gpio.strap = old.gpio.strap;
+        p.gpio.strap = if let ProcessorPower::ColdStart(straps) = power { straps } else { old.gpio.strap };
+        p.rtc.sw_reset = matches!(power,ProcessorPower::Off|ProcessorPower::Starting);
         p.misc.log_unknown = old.misc.log_unknown;
         p.spi0.jedec = old.spi0.jedec; p.spi1.jedec = old.spi1.jedec;   // the flash chip is not reset: its ID keeps the --flash-mb capacity
         // Nor is the octal flash (it stays in its OPI mode until the ROM
@@ -229,7 +240,8 @@ impl esp_soc::SocBus for SocBus {
         p.spi1.status |= old.spi1.status & 1;
         p.spi0.octal_flash = old.spi0.octal_flash; p.spi1.octal_flash = old.spi1.octal_flash; p.spi1.flash_cr2 = old.spi1.flash_cr2;
         p.spi0.psram_mr[2] = old.spi0.psram_mr[2]; p.spi1.psram_mr[2] = old.spi1.psram_mr[2];
-        p.rtc.ram = old.rtc.ram; p.rtc.slow_ticks = old.rtc.slow_ticks; p.rtc.reset_cause = cause;
+        if !cold { p.rtc.ram = old.rtc.ram; p.rtc.slow_ticks = old.rtc.slow_ticks; }
+        p.rtc.reset_cause = cause;
         p.serial_host_present = old.serial_host_present;
         p.usb.connected = old.usb.connected;            // the host side of the USB cable is not reset
         p.usb.rx_dropped = old.usb.rx_dropped;          // the end-of-run count is for the whole run

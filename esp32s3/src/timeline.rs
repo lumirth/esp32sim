@@ -4,6 +4,29 @@ use crate::{Machine, Stop, bus::SocBus};
 use esp_soc::SocBus as _;
 
 impl SocBus {
+    /// After Stop::SwReset from a power cut, advance only the board until
+    /// CHIP_PU releases or the host deadline arrives. Reboot only on true.
+    pub fn advance_power_off(&mut self, until: u64) -> Result<bool,&'static str> {
+        use esp_soc::board::ProcessorPower;
+        self.flush_ticks();
+        if until<self.cycles || self.periph.clock.rates.is_none() {
+            return Err("choose a future deadline on a clocked board");
+        }
+        loop {
+            self.board.advance_to(self.cycles);
+            match self.board.processor_power() {
+                ProcessorPower::Running => return Err("advance_power_off requires a board power cut"),
+                ProcessorPower::ColdStart(_) => return Ok(true),
+                ProcessorPower::Starting => { self.flash_power(true); }
+                ProcessorPower::Off => { self.flash_power(false); }
+            }
+            self.request_reset(1);
+            if self.cycles==until { return Ok(false); }
+            self.cycles = until.min(self.board.next_deadline().unwrap_or(u64::MAX));
+            self.deliver_inputs();
+        }
+    }
+
     /// Drive a digital input, or release it with None. Simultaneous changes
     /// follow board outputs, then insertion order. Use one driver per pin.
     pub fn schedule_gpio(&mut self, at: u64, pin: u8, level: Option<bool>) -> Result<(), &'static str> {

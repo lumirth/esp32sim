@@ -222,7 +222,8 @@ impl crate::bus::SocBus {
             rtc.ram.write(0x18,rtc.ram.read(0x18) & !(1<<31));
             r.sleep_start = None;
             self.finish_flash();
-            if power_down { self.flash_power(true); }
+            if self.board.processor_power()==esp_soc::board::ProcessorPower::Off { self.flash_power(false); }
+            else if power_down { self.flash_power(true); }
             return 0;
         }
         let cause = u32::from(armed && rtc.slow_ticks >= alarm) << 3 | u32::from(gpio) << 2;

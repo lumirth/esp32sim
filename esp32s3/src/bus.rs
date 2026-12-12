@@ -991,6 +991,7 @@ impl Bus for SocBus {
     /// without requesting a full interrupt-source scan.
     fn tick(&mut self, cycles: u32) -> u32 {
         if let Some(r) = &mut self.periph.clock.rates {
+            if self.periph.rtc.sw_reset && self.board.processor_power()!=esp_soc::board::ProcessorPower::Running { return 1; }
             let mut delta = r.elapsed(cycles);
             let mut changed = 0;
             while delta > 0 {
@@ -1002,6 +1003,7 @@ impl Bus for SocBus {
                     self.deliver_inputs();
                     changed |= u32::from(self.irq_dirty);
                 }
+                if self.periph.rtc.sw_reset && self.board.processor_power()!=esp_soc::board::ProcessorPower::Running { break; }
                 delta -= u64::from(chunk);
             }
             return changed;
@@ -1131,15 +1133,18 @@ impl SocBus {
             self.spi3_remaining = self.spi3_remaining.saturating_sub(edges-fetched);
         }
         // Board time advances before peripheral callbacks; inputs are delivered after them.
-        if self.board_edges {
-            self.board.advance_to(self.cycles);
-            if self.periph.clock.rates.is_some() && self.board.take_reset_request() {
-                esp_soc::SocBus::request_reset(self,1);
-            }
-        }
+        if self.board_edges { self.board.advance_to(self.cycles); }
         // Reads may flush before the periodic backstop. Refresh for either edge
         // of a clocked source, without breaking every block that polls MMIO.
         self.irq_dirty |= self.periph.tick(cycles as u64);
+        // The last I²C byte can cut power at this very boundary.
+        if self.board_edges && self.periph.clock.rates.is_some() && self.board.take_reset_request() {
+            esp_soc::SocBus::request_reset(self,1);
+            if self.board.processor_power()==esp_soc::board::ProcessorPower::Off {
+                self.flash_power(false);
+                return 1;
+            }
+        }
         if self.periph.uart.iter().any(|u| u.has_queued()) { self.pace_uart_input(cycles); }
         if self.uart_pins {
             for input in self.board.uart_rx(self.cycles) {

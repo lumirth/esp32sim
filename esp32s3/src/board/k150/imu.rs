@@ -16,7 +16,7 @@ pub struct Bmi270 {
     regs: [u8;128],
     reset: u64, settle: u64, ready: Option<u64>,
     addr: usize, upload: Option<Box<[u8;8192]>>,
-    next: u64, period: u64, fresh: bool,
+    pulse_end: Option<u64>, next: u64, period: u64, fresh: bool,
     shadow: Option<([u8;6],u16)>, draining: bool,
     sample: [u8;6], fifo: VecDeque<u8>,
 }
@@ -30,7 +30,7 @@ impl Default for Bmi270 {
         regs[0x49] = 0x10;
         Self { regs, reads:0,drained:0,violations:Vec::new(), unknown_image:false,unsupported_fifo:false,
             acceleration: |_| [0.,0.,1.], reset:0,settle:0,ready:None,ready_delay_us:20_000,
-            addr:0,upload:None,next:0,period:CPU_HZ/100,fresh:false,shadow:None,draining:false,sample:[0;6],fifo:VecDeque::new() }
+            addr:0,upload:None,pulse_end:None,next:0,period:CPU_HZ/100,fresh:false,shadow:None,draining:false,sample:[0;6],fifo:VecDeque::new() }
     }
 }
 impl Bmi270 {
@@ -44,7 +44,18 @@ impl Bmi270 {
         self.shadow = read.then_some((self.sample,self.fifo.len() as u16));
     }
     pub fn ready(&self, now: u64) -> bool { self.ready.is_some_and(|t| now>=t) }
+    // §§4.6.6, 4.9. INT1 has a board pull-up on L1. Only accelerometer DRDY is mapped.
+    pub(super) fn int1(&self) -> bool {
+        let ctrl = self.regs[0x53];
+        let active = self.regs[0x58]&4!=0 && if self.regs[0x55]&1!=0 { self.regs[0x1d]&128!=0 } else { self.pulse_end.is_some() };
+        ctrl&8==0 || active==(ctrl&2!=0)
+    }
+    pub(super) fn deadline(&self) -> Option<u64> {
+        let next = self.ready.filter(|_| self.regs[0x7d]&4!=0 && self.period!=0).map(|r| r.max(self.next));
+        next.into_iter().chain(self.pulse_end).min()
+    }
     pub(super) fn advance(&mut self, now: u64) {
+        if self.pulse_end.is_some_and(|end| end<=now) { self.pulse_end = None; }
         if self.regs[0x7d] & 4 == 0 || self.period == 0 || !self.ready(now) { return; }
         while self.next <= now {
             let scale = f64::from(16384 >> (self.regs[0x41]&3));
@@ -52,6 +63,9 @@ impl Bmi270 {
                 out.copy_from_slice(&((x*scale) as i16).to_le_bytes());
             }
             self.fresh = true;
+            self.regs[0x1d] |= 128;
+            let end = self.next+CPU_HZ/6400;
+            self.pulse_end = (end>now).then_some(end);
             if self.regs[0x49] & 0xf0 == 0x40 {
                 if self.fifo.len()+6 <= 2048 {
                     self.fifo.extend(self.sample);
@@ -70,6 +84,7 @@ impl Bmi270 {
         let prev = self.regs[reg as usize];
         self.regs[reg as usize] = v;
         match reg {
+            0x1d => self.regs[0x1d] = prev,
             0x7e if v == 0xb6 => self.reset_at(now),
             0x7e if v == 0xb0 => self.fifo.clear(),
             0x7c if prev & 1 != 0 && v & 1 == 0 => self.settle = now + 450*US,
@@ -88,13 +103,14 @@ impl Bmi270 {
             0x59 if v == 1 => {
                 self.unknown_image = self.upload.take().as_deref() != Some(IMAGE);
                 self.ready = (!self.unknown_image).then(|| now + u64::from(self.ready_delay_us)*US);
+                if self.regs[0x7d]&4!=0 { self.next = self.ready.unwrap_or(now)+self.period; }
             }
             0x49 => self.unsupported_fifo = v&0xe0 != 0 && v&0xf0 != 0x40,
             0x40 => {
                 self.period = match v&15 { rate @ 1..=12 => CPU_HZ / 1600 * (1 << (12-rate)), _ => 0 };
-                self.next = now + self.period;
+                self.next = self.ready.unwrap_or(now).max(now) + self.period;
             }
-            0x7d if prev&4 == 0 && v&4 != 0 => self.next = now + self.period,
+            0x7d if prev&4 == 0 && v&4 != 0 => self.next = self.ready.unwrap_or(now).max(now) + self.period,
             _ => {}
         }
     }
@@ -106,10 +122,11 @@ impl Bmi270 {
             3 => 0x10 | u8::from(self.fresh)<<7,
             0x0c..=0x11 => {
                 if reg == 0x11 { self.reads += 1; }
-                if reg == 0x0d { self.fresh = false; }
+                self.fresh = false;
                 self.shadow.map_or(self.sample,|s| s.0)[usize::from(reg-12)]
             }
             0x18..=0x1a => ((now.saturating_sub(self.reset))/(CPU_HZ/25600)).to_le_bytes()[usize::from(reg-0x18)],
+            0x1d => std::mem::take(&mut self.regs[0x1d]),
             0x21 => u8::from(self.ready(now)),
             0x24..=0x25 => self.shadow.map_or(self.fifo.len() as u16,|s| s.1).to_le_bytes()[usize::from(reg-0x24)],
             0x26 => {

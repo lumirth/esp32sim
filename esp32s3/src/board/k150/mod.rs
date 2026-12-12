@@ -3,6 +3,9 @@ mod audio;
 pub use audio::Amp;
 mod imu;
 mod power;
+mod unit;
+pub use unit::{Unit,Pad};
+use esp_soc::board::ProcessorPower;
 pub use imu::Bmi270;
 pub use power::Pm1;
 use crate::{Machine, bus::SocBus, periph::CPU_HZ};
@@ -33,25 +36,47 @@ impl Default for Inputs {
 /// PICO-1-N8R8, 40 MHz XTAL. G0 released unless PM1 requests download, G45/G46 pulled down.
 /// TRM v1.8 register 6.15. G3 is an explicit sample assumption, bits 0 and 1 are reserved.
 pub fn machine(inputs: Inputs) -> (Machine, Shared) {
+    machine_with_unit(inputs,Unit::default()).expect("valid K150 reference unit")
+}
+
+/// The initial powered machine starts after CHIP_PU release.
+pub fn machine_with_unit(inputs: Inputs, unit: Unit) -> Result<(Machine,Shared),&'static str> {
+    let clocks = unit.clocks()?;
     let mut bus = SocBus::new(8 << 20, 8 << 20, inputs.mac);
     bus.set_flash_octal(false);
-    bus.enable_clocks(Default::default());
-    bus.enable_quad_flash_timing(crate::bus::FlashTiming::TYPICAL);
+    bus.enable_clocks(clocks);
+    bus.enable_quad_flash_timing(unit.flash);
     bus.set_usb_serial_host(inputs.serial_host && inputs.vbus);
     bus.set_reset_cause(1);
     bus.set_strap(u32::from(!inputs.download) << 3 | u32::from(inputs.gpio3_high) << 5);
+    let mut pm = Pm1::new(inputs.vbus,inputs.battery_mv);
+    pm.retain_timer = unit.retain_poweron_timer;
+    let rails = Rails::from_pm(&pm);
+    let mut imu = Bmi270::default();
+    imu.ready_delay_us = unit.imu_ready_us;
+    if !pm.l2() { bus.request_reset(1); bus.flash_power(false); }
     let board = Rc::new(RefCell::new(Board {
-        pm: Pm1::new(inputs.vbus,inputs.battery_mv), imu: Bmi270::default(),
+        pm, imu, unit, rails, pointers:[0;3], release_cpu: None, cold: !rails.l2, boot_low:false,
         lcd: DcsPanel::st7789(), codec: [0;256], now: 0, reset_high: false,
         release: None, sleep_out: None, ir_gate: false, backlight_pin: false,
-        irq_drive: None, amp: Amp::default(), reset_pending: false, violations: Vec::new(), rejected_spi: 0,
+        irq_drive: None, amp: Amp::default(), violations: Vec::new(), rejected_spi: 0,
     }));
     bus.board = Box::new(Wiring(board.clone(), inputs));
     bus.attach_board_devices();
     let mut m = Machine::new(inputs.mac,bus);
     m.vq_max = 1;
     m.bb_max = 1;
-    (m,board)
+    Ok((m,board))
+}
+
+#[derive(Clone,Copy,PartialEq,Eq)]
+struct Rails { l0:bool, l1:bool, l2:bool, lcd:bool, codec:bool, amp:bool }
+impl Rails {
+    fn from_pm(pm: &Pm1) -> Self {
+        let codec = pm.powered && pm.output(2);
+        Self { l0:pm.powered,l1:pm.powered && pm.regs[6]&4!=0,l2:pm.l2(),
+            lcd:pm.l2() && codec,codec,amp:pm.output(3) }
+    }
 }
 
 pub struct Board {
@@ -67,23 +92,29 @@ pub struct Board {
     pub backlight_pin: bool,
     pub amp: Amp,
     irq_drive: Option<bool>,
-    reset_pending: bool,
+    unit: Unit,
+    pointers: [u8;3],
+    rails: Rails,
+    release_cpu: Option<u64>,
+    cold: bool,
+    boot_low: bool,
     pub violations: Vec<&'static str>,
     pub rejected_spi: u64,
 }
 impl Board {
-    pub fn display_on(&self) -> bool { self.pm.output(2) && self.reset_high && self.lcd.on && !self.lcd.sleeping }
+    pub fn unit(&self) -> Unit { self.unit }
+    pub fn display_on(&self) -> bool { self.rails.lcd && self.reset_high && self.lcd.on && !self.lcd.sleeping }
     // Sheet 2: USB feeds Internal_5V via U6. D10 blocks reverse feed to
-    // GROVE_5V. J2.5 carries GROVE_5V to the daughterboard (5V_VBUS).
+    // GROVE_5V. J2 pins 6/8 feed daughterboard CN1 pins 5/7 (5V_VBUS).
     pub fn ir_powered(&self) -> bool {
-        self.ir_gate && (self.pm.grove_in || (self.pm.regs[6]&8 != 0 && (self.pm.vbus || self.pm.battery_mv != 0)))
+        self.rails.l2 && self.ir_gate && (self.pm.grove_in || (self.pm.regs[6]&8 != 0 && (self.pm.vbus || self.pm.battery_mv != 0)))
     }
-    pub fn imu_powered(&self) -> bool { self.pm.regs[6]&4 != 0 }
-    pub fn codec_muted(&self) -> bool { !self.pm.output(2) || self.codec[0x31] & 0x60 != 0 }
+    pub fn imu_powered(&self) -> bool { self.rails.l1 }
+    pub fn codec_muted(&self) -> bool { !self.rails.codec || self.codec[0x31] & 0x60 != 0 }
     /// LEDC frequency and 16-bit duty at G38, gated by the display rail.
     pub fn backlight(&self, bus: &SocBus) -> Option<(f64,u32)> {
         let p = &bus.periph;
-        if !self.pm.output(2) || !p.ledc.clock_enabled { return None; }
+        if !self.rails.lcd || !p.ledc.clock_enabled { return None; }
         let routes = esp_soc::pins::ChipPins::S3.routes(&p.gpio,&p.io_mux);
         if !routes.function(38,1) { return None; }
         p.ledc.output(&p.gpio,38)
@@ -101,36 +132,67 @@ impl Board {
         }
         pixels
     }
-    fn advance(&mut self, now: u64) {
-        self.now = now;
-        let rail = self.pm.output(2);
-        let before = self.pm.resets;
-        self.pm.advance(now);
-        self.reset_pending |= self.pm.resets != before;
-        self.amp.advance(now);
-        if self.pm.resets != before { self.amp.drive(now,self.pm.output(3),None); }
-        if rail && !self.pm.output(2) { self.drop_rail(); }
-        if self.imu_powered() { self.imu.advance(now); }
+    fn next(&self) -> Option<u64> {
+        self.pm.next().into_iter().chain(self.amp.deadline()).chain(self.release_cpu)
+            .chain(if self.rails.l1 { self.imu.deadline() } else { None }).min()
     }
-    fn drop_rail(&mut self) {
-        self.lcd = DcsPanel::st7789();
-        self.codec = [0;256];
-        self.amp = Amp::default();
-        self.release = None;
-        self.sleep_out = None;
+    fn advance(&mut self, now: u64) {
+        loop {
+            let at = self.next().map_or(now,|d| d.min(now));
+            self.now = at;
+            self.pm.advance(at);
+            self.amp.advance(at);
+            if self.rails.l1 { self.imu.advance(at); }
+            self.settle(None);
+            if self.release_cpu.is_some_and(|d| at>=d) { self.release_cpu = None; }
+            if at>=now { break; }
+        }
+    }
+    fn settle(&mut self, pulses: Option<u8>) {
+        let old = self.rails;
+        let new = Rails::from_pm(&self.pm);
+        if old!=new || pulses.is_some() {
+            if !new.l0 { self.amp = Amp::default(); self.pointers[0] = 0; }
+            else if old.amp!=new.amp || pulses.is_some() { self.amp.drive(self.now,new.amp,pulses); }
+            if old.l1!=new.l1 { self.imu.reset_at(self.now); self.pointers[1] = 0; }
+            if old.codec && !new.codec { self.codec = [0;256]; self.pointers[2] = 0; }
+            if old.lcd && !new.lcd {
+                self.lcd = DcsPanel::st7789();
+                self.release = None;
+                self.sleep_out = None;
+            }
+            if !old.lcd && new.lcd && self.reset_high { self.release = Some(self.now); }
+            if old.l2 && !new.l2 {
+                self.cold = true;
+                self.release_cpu = None;
+                self.ir_gate = false;
+                self.reset_high = false;
+                self.backlight_pin = false;
+            } else if !old.l2 && new.l2 {
+                self.release_cpu = Some(self.now+self.unit.reset_ticks());
+            }
+            self.rails = new;
+        }
+        let mut pins = 0;
+        for i in 0..5 {
+            let passive = match i {
+                0 => true,
+                4 if new.l1 => self.imu.int1(),
+                4 => self.unit.unpowered_int1.unwrap_or_else(|| self.pm.sampled(4)),
+                _ => false,
+            };
+            if self.pm.level(i).unwrap_or(passive) { pins |= 1<<i; }
+        }
+        self.pm.sample(pins);
+        if self.pm.l2()!=new.l2 { self.settle(None); }
     }
     fn write_pm(&mut self, reg: u8, value: u8) {
-        let rail = self.pm.output(2);
-        let imu = self.imu_powered();
-        self.pm.write(reg,value,self.now);
-        if imu != self.imu_powered() { self.imu.reset_at(self.now); }
-        if reg==6 && value&2==0 { self.violations.push("unsupported PM1 L2 shutdown"); }
-        if reg==12 && value>>4==10 { self.violations.push("unsupported PM1 system command"); }
-        if rail && !self.pm.output(2) { self.drop_rail(); }
-        if self.pm.output(2) && matches!(reg,0x10 | 0x11 | 0x13 | 0x16 | 0x53) {
-            let pulses = (reg==0x53 && value&0x9f==0x83).then_some((value>>5)&3);
-            self.amp.drive(self.now,self.pm.output(3),pulses);
+        if reg==0x18 && (value&2!=0 || value&5==5 || value&24==24) {
+            self.violations.push("PM1 WAKE needs independent inputs, exclude PYG1 and choose one of 0/2 and 3/4");
         }
+        self.pm.write(reg,value,self.now);
+        let pulses = (reg==0x53 && value&0x9f==0x83).then_some((value>>5)&3);
+        self.settle(pulses);
     }
     fn panel_byte(&mut self, v: u8) {
         // ST7789P3 reset and sleep timings. Report the violation, don't invent a failure mode.
@@ -152,25 +214,40 @@ impl Board {
 struct Wiring(Shared,Inputs);
 impl BoardModel for Wiring {
     fn name(&self) -> &'static str { "StickS3 K150" }
-    fn input_levels(&self) -> Vec<(u8,bool)> { vec![(0,!self.1.download),(3,self.1.gpio3_high),(FRONT,true),(SIDE,true)] }
+    fn input_levels(&self) -> Vec<(u8,bool)> { vec![(0,!self.1.download && self.0.borrow().pm.boot_low_until.is_none()),(3,self.1.gpio3_high),(FRONT,true),(SIDE,true)] }
     fn advance_to(&mut self, cycle: u64) { self.0.borrow_mut().advance(cycle); }
-    fn take_reset_request(&mut self) -> bool { std::mem::take(&mut self.0.borrow_mut().reset_pending) }
-    // PYG1_IRQ to G13. Plain GPIO mode, including open-drain release.
+    fn processor_power(&self) -> ProcessorPower {
+        let b = self.0.borrow();
+        if !b.pm.l2() { ProcessorPower::Off }
+        else if b.release_cpu.is_some() { ProcessorPower::Starting }
+        else if b.cold {
+            ProcessorPower::ColdStart(u32::from(!self.1.download && b.pm.boot_low_until.is_none())<<3 | u32::from(self.1.gpio3_high)<<5)
+        } else { ProcessorPower::Running }
+    }
+    fn take_reset_request(&mut self) -> bool { self.0.borrow().cold }
+    // PYG1_IRQ to G13. PYG BOOT_OUT temporarily pulls down G0.
     fn take_edges(&mut self) -> Vec<esp_soc::board::BoardEdge> {
         let mut b = self.0.borrow_mut();
-        if let Some(level) = b.pm.drive(1) {
+        let mut edges = Vec::new();
+        let low = b.pm.boot_low_until.is_some();
+        if low!=b.boot_low {
+            b.boot_low = low;
+            edges.push(esp_soc::board::BoardEdge { cycle:b.now,pin:0,level:!low && !self.1.download });
+        }
+        if let Some(level) = b.pm.level(1) {
             if b.irq_drive.replace(level) != Some(level) {
-                return vec![esp_soc::board::BoardEdge { cycle:b.now,pin:13,level }];
+                edges.push(esp_soc::board::BoardEdge { cycle:b.now,pin:13,level });
             }
         }
-        Vec::new()
+        edges
     }
     fn released_inputs(&mut self) -> Vec<u8> {
         let mut b = self.0.borrow_mut();
-        if b.pm.drive(1).is_none() && b.irq_drive.take().is_some() { vec![13] } else { Vec::new() }
+        if b.pm.level(1).is_none() && b.irq_drive.take().is_some() { vec![13] } else { Vec::new() }
     }
     fn guest_reset(&mut self, _: u64, _: u32) {
         let mut b = self.0.borrow_mut();
+        if b.pm.l2() && b.release_cpu.is_none() { b.cold = false; }
         b.ir_gate = false;
         b.backlight_pin = false;
         b.reset_high = false;
@@ -179,9 +256,10 @@ impl BoardModel for Wiring {
         b.lcd.reset();
     }
     fn next_deadline(&self) -> Option<u64> {
-        let b = self.0.borrow();
-        b.pm.deadline.into_iter().chain(b.amp.deadline()).min()
+        self.0.borrow().next()
     }
+    // Clocked S3 already reports pin changes at MMIO issue. Legacy waveform
+    // scheduling is mutually exclusive with the independent core timeline.
     fn gpio_waveform_at(&mut self, cycle: u64, routes: esp_soc::pins::PinRoutes<'_>) {
         let mut b = self.0.borrow_mut();
         let high = |pin| routes.software_output(pin) == Some(true);
@@ -196,7 +274,7 @@ impl BoardModel for Wiring {
     fn uses_spi_pins(&self) -> bool { true }
     fn spi_transfer_pins(&mut self, _: u8, p: SpiPins, tx: &[u8], n: usize) -> Vec<u8> {
         let mut b = self.0.borrow_mut();
-        if p.cs & (1<<41) != 0 && p.sclk & (1<<40) != 0 && p.mosi & (1<<39) != 0 && b.reset_high && b.pm.output(2) {
+        if p.cs & (1<<41) != 0 && p.sclk & (1<<40) != 0 && p.mosi & (1<<39) != 0 && b.reset_high && b.rails.lcd {
             for &v in tx { b.panel_byte(v); }
         } else { b.rejected_spi += 1; }
         vec![255;n]
@@ -204,47 +282,65 @@ impl BoardModel for Wiring {
     fn i2c_devices(&mut self) -> Vec<(u8,u8,Box<dyn I2cDevice>)> {
         let mut devices = Vec::new();
         for controller in 0..2 {
-            for addr in [0x6e,0x68,0x18] {
-                let chip = Endpoint { board: self.0.clone(), addr, reg: 0, first: true, start: 0 };
+            for (slot,addr) in [0x6e,0x68,0x18].into_iter().enumerate() {
+                let chip = Endpoint { board:self.0.clone(),addr,slot,first:true };
                 devices.push((controller,addr,Box::new(chip) as Box<dyn I2cDevice>));
             }
         }
         devices
     }
 }
-struct Endpoint { board: Shared, addr: u8, reg: u8, first: bool, start: u64 }
+// Two possible bus masters, one register pointer per physical device.
+struct Endpoint { board: Shared, addr: u8, slot: usize, first: bool }
+impl Endpoint {
+    fn powered(&self, b:&Board) -> bool {
+        b.pm.l2() && match self.addr { 0x68 => b.rails.l1, 0x18 => b.rails.codec, _ => true }
+    }
+}
 impl I2cDevice for Endpoint {
     fn pins(&self) -> Option<(u8,u8)> { Some((47,48)) }
     fn start(&mut self, read: bool) -> bool {
         self.first = !read;
         let mut b = self.board.borrow_mut();
-        self.start = b.now;
-        if self.addr == 0x68 { b.imu.start(read,self.reg); }
-        match self.addr { 0x6e => b.pm.address(self.start), 0x18 => b.pm.output(2), 0x68 => b.imu_powered(), _ => false }
+        if !self.powered(&b) { return false; }
+        let now = b.now;
+        let reg = b.pointers[self.slot];
+        if self.addr==0x68 { b.imu.start(read,reg); }
+        self.addr!=0x6e || b.pm.address(now)
     }
     fn write(&mut self, value: u8) -> bool {
-        if self.first { self.first = false; self.reg = value; return true; }
         let mut b = self.board.borrow_mut();
+        if !self.powered(&b) { return false; }
+        if self.first { self.first = false; b.pointers[self.slot] = value; return true; }
         let now = b.now;
+        let reg = b.pointers[self.slot];
+        if self.addr!=0x68 || reg!=0x5e { b.pointers[self.slot] = reg.wrapping_add(1); }
         match self.addr {
-            0x6e => b.write_pm(self.reg,value),
-            0x68 => b.imu.write(self.reg,value,now),
-            _ => b.codec[self.reg as usize] = value,
+            0x6e => b.write_pm(reg,value),
+            0x68 => { b.imu.write(reg,value,now); b.settle(None); }
+            _ => b.codec[reg as usize] = value,
         }
-        if self.addr != 0x68 || self.reg != 0x5e { self.reg = self.reg.wrapping_add(1); }
         true
     }
     fn stop(&mut self) {
-        if self.addr == 0x68 { self.board.borrow_mut().imu.start(false,0); }
+        if self.addr==0x68 { self.board.borrow_mut().imu.start(false,0); }
     }
     fn read(&mut self) -> u8 {
         let mut b = self.board.borrow_mut();
-        let reg = self.reg;
-        if self.addr != 0x68 || reg != 0x26 { self.reg = self.reg.wrapping_add(1); }
-        match self.addr { 0x6e => b.pm.read(reg), 0x68 => b.imu.read(reg,self.start), _ => b.codec[reg as usize] }
+        if !self.powered(&b) { return 255; }
+        let now = b.now;
+        let reg = b.pointers[self.slot];
+        if self.addr!=0x68 || reg!=0x26 { b.pointers[self.slot] = reg.wrapping_add(1); }
+        match self.addr {
+            0x6e => b.pm.read(reg),
+            0x68 => { let v = b.imu.read(reg,now); b.settle(None); v }
+            _ => b.codec[reg as usize],
+        }
     }
 }
 
+#[cfg(test)]
+mod probes;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,6 +360,8 @@ mod tests {
             assert_eq!(m.bus.cycles,CPU_HZ);
             assert!(!m.bus.periph.rtc.light_sleep_requested());
             assert!(m.bus.periph.rtc.sw_reset);
+            assert!(!m.bus.advance_power_off(CPU_HZ*3/2).unwrap());
+            assert!(m.bus.advance_power_off(2*CPU_HZ).unwrap());
             assert_eq!(m.bus.reboot([0;6]),1);
             assert_eq!(b.borrow().pm.resets,1);
             assert!(!m.bus.periph.rtc.sw_reset);
@@ -305,8 +403,10 @@ mod tests {
         b.codec[0x31] = 0x60;
         assert!(b.codec_muted());
         b.write_pm(0x16,1<<4);
+        assert!(b.pm.output(2),"idle push-pull IRQ sources the enable");
+        b.write_pm(0x13,4);
         assert!(!b.pm.output(2));
-        assert_eq!(b.amp.mode,0);
+        assert_eq!(b.amp.mode,1,"U19 supply and PYG3 are independent of the codec");
         assert_eq!(b.codec[0x31],0);
         assert!(!b.display_on());
     }

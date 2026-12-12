@@ -55,7 +55,7 @@ impl Board {
     /// Carrier arriving at the powered codec. ESP-IDF 5.5.1 S3 gpio_sig_map.h.
     /// This checks routing and dividers only. Mute and amplifier state are independent.
     pub fn codec_frame_hz(&self, bus: &SocBus) -> Option<u32> {
-        if !self.pm.output(2) { return None; }
+        if !self.rails.codec || !self.rails.l2 { return None; }
         let p = &bus.periph;
         let routes = esp_soc::pins::ChipPins::S3.routes(&p.gpio,&p.io_mux);
         for (tx,[mclk,bclk,ws,data]) in [(&p.i2s0,[23,22,24,25]),(&p.i2s1,[21,28,29,30])] {
