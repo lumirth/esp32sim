@@ -237,6 +237,12 @@ fn external_sticky() {
     assert_eq!(clock,Some(22_050));
     assert!(p.i2s0.frames_out+p.i2s1.frames_out>0);
     assert!(r.board.borrow().violations.is_empty());
+    for program in [&hello,&r] {
+        let b = program.board.borrow();
+        assert!(!b.imu.unknown_image,"verify M5Unified's BMI270 image against Bosch SensorAPI");
+        assert_eq!(b.imu.violations,["write INIT_CTRL=0 before BMI270 configuration data"],
+            "check M5Unified 0.3.1 and the INIT_CTRL sequence independently of the frame");
+    }
 }
 
 // A separate, slow GPIO master. IDF v5.5.1 S3 gpio_reg.h and io_mux_reg.h.
@@ -376,13 +382,8 @@ fn external_identification_faults() {
         r.step(1000*MS);
         let b = r.board.borrow();
         println!("{fault}: {}",r.report());
-        if fault=="QFN56" {
-            assert!(!hello_frame(&b.frame()) && r.m.bus.periph.spi3.transfers==0,
-                "inspect PICO identity and the unmodified board detection path");
-        } else {
-            // The frame alone failed to distinguish this mutation at 5f10229d.
-            println!("frame with missing pull-ups: {}",hello_frame(&b.frame()));
-        }
+        assert!(!hello_frame(&b.frame()) && r.m.bus.periph.spi3.transfers==0,
+            "lost sensitivity to {fault}, check PICO identity and open-drain pad resolution");
     }
 }
 
@@ -397,6 +398,11 @@ fn k150_pullups_survive_reset_but_not_a_low_driver() {
             for pin in [5u8,47,48] {
                 let b = &mut m.bus;
                 b.write32(0x60009004+4*u32::from(pin),0x1280).unwrap();
+                // M5GFX input_pulldown enables an open drain with OUT high.
+                let bank = u32::from(pin>=32)*12;
+                b.write32(0x60004008+bank,1<<(pin%32)).unwrap();
+                b.write32(0x60004074+4*u32::from(pin),4).unwrap();
+                b.write32(0x60004024+bank,1<<(pin%32)).unwrap();
                 for held in [false,true,false] {
                     if held { b.gpio_set_input(pin,false); } else { b.gpio_release_input(pin); }
                     b.tick(100);

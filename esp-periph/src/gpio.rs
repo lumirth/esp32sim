@@ -28,7 +28,7 @@ pub struct Gpio {
     /// (pin, level) changes of enabled outputs since last drain
     pub changes: Vec<(u8, bool)>,
     pub strap: u32,
-    pull_up: u64, pull_down: u64, board_pull_up: u64,
+    pull_up: u64, pull_down: u64, board_pull_up: u64, open_drain: u64,
     /// Pads whose digital result comes from a chip-specific sampling stage.
     pub sampled: u64,
     external_mask: u64, external_levels: u64,
@@ -42,13 +42,19 @@ impl Gpio {
     /// A GPIO with `pins` pins, at most `GPIO_MAX_PINS` (the P4's 57).
     pub fn with_pins(pins: u8) -> Self {
         assert!(pins as usize <= GPIO_MAX_PINS, "{pins} GPIO pins, at most {GPIO_MAX_PINS}");
-        Gpio { out: 0, enable: 0, input: (1u64 << pins) - 1, status: 0, pin: [0; GPIO_MAX_PINS], func_in_sel: [0x3c; 256], func_out_sel: [0x100; GPIO_MAX_PINS], ram: RegRam::new(), pins, changes: Vec::new(), strap: 0x0f, input_changes: Vec::new(), pull_up: 0, pull_down: 0, board_pull_up: 0, sampled: 0, external_mask: 0, external_levels: 0, int_ena_pins: 0, matrix_input_pins: 0, input_select: 0x80 } }
+        Gpio { out: 0, enable: 0, input: (1u64 << pins) - 1, status: 0, pin: [0; GPIO_MAX_PINS], func_in_sel: [0x3c; 256], func_out_sel: [0x100; GPIO_MAX_PINS], ram: RegRam::new(), pins, changes: Vec::new(), strap: 0x0f, input_changes: Vec::new(), pull_up: 0, pull_down: 0, board_pull_up: 0, open_drain: 0, sampled: 0, external_mask: 0, external_levels: 0, int_ena_pins: 0, matrix_input_pins: 0, input_select: 0x80 } }
     /// The bits of this GPIO's pins.
     fn mask(&self) -> u64 { (1u64 << self.pins) - 1 }
     /// A PIN register by pin number (INT_TYPE 9:7, INT_ENA 17:13), for pins past the S3 map.
     pub fn set_pin_config(&mut self, pin: usize, v: u32) {
         if pin >= self.pins as usize { return; }
+        // IDF v5.5.1 components/soc/*/register/soc/gpio_reg.h, GPIO_PINn_PAD_DRIVER.
+        let changed = (self.pin[pin] ^ v) & 4 != 0;
         self.pin[pin] = v;
+        if changed {
+            self.open_drain ^= 1 << pin;
+            self.resolve(1 << pin,self.matrix_input_pins);
+        }
         let enabled = v & (1 << 13) != 0 && matches!((v >> 7) & 7, 1..=5);
         self.int_ena_pins = (self.int_ena_pins & !(1 << pin)) | (u64::from(enabled) << pin);
     }
@@ -125,7 +131,8 @@ impl Gpio {
         // Host-driven levels are ideal digital sources; opposing output drivers do not
         // model electrical contention. Floating and simultaneous pulls retain HIGH.
         let passive = self.board_pull_up | self.pull_up | !self.pull_down;
-        let driven = (self.out & self.enable) | (passive & !self.enable);
+        let active = self.enable & !(self.open_drain & self.out);
+        let driven = (self.out & active) | (passive & !active);
         ((self.external_levels & self.external_mask) | (driven & !self.external_mask)) & self.mask()
     }
     /// Feed sampled inputs through the same latch and edge queue as direct inputs.
@@ -230,6 +237,26 @@ impl Device for Gpio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn open_drain_high_releases_the_pad_without_changing_out() {
+        let mut g = Gpio::new();
+        g.set_pulls(5,false,true);
+        g.write(4,32);
+        g.write(0x20,32);
+        assert!(g.level(5));
+        g.write(0x88,4 | 2<<7 | 1<<13);
+        assert!(!g.level(5) && g.irq(),"release open-drain HIGH to the pulldown and latch the falling edge");
+        assert_eq!(g.read(4),32);
+        g.set_board_pull_ups(32);
+        assert!(g.level(5));
+        g.write(4,0);
+        assert!(!g.level(5));
+        g.write(4,32);
+        g.set_board_pull_ups(0);
+        assert!(!g.level(5));
+        g.write(0x88,0);
+        assert!(g.level(5));
+    }
     /// A P4 pin past the S3 map: its PIN register through `set_pin_config`, a falling edge on it
     /// latched in STATUS1 and raising the interrupt, cleared by STATUS1_W1TC.
     #[test]
