@@ -112,6 +112,15 @@ impl esp_soc::SocBus for SocBus {
         self.periph.wifi.link.receive_relay_frame(frame)
     }
     fn cycles(&self) -> u64 { self.cycles }
+    fn account_execution(&mut self, facts: &emu_core::ExecutionFacts<'_>) -> Result<(),String> {
+        let now = self.digital_time();
+        if let Some(s) = &mut self.service { s.account(facts, &self.periph, &self.mmu, now)?; }
+        Ok(())
+    }
+    fn service_wait(&self, core: usize) -> u64 {
+        let Some(s) = &self.service else { return 0 };
+        self.cpu_cycles_for_bus(s.stats.ready[core].saturating_sub(self.digital_time()))
+    }
     fn interleave_ready_cores(&self) -> bool { self.periph.clock.rates.is_some() }
     fn timing_boundary(&self) -> bool { self.periph.clock.rates.as_ref().is_some_and(|r| r.wrote) }
     fn cpu_cycles(&self) -> u64 {
@@ -196,8 +205,10 @@ impl esp_soc::SocBus for SocBus {
         self.ble.reset(self.cycles, periph::CPU_HZ);
         self.flush_ticks();
         self.cancel_spi2_timing();
+        if let Some(s) = &mut self.service { s.reset(); }
         let cause = self.periph.rtc.reset_cause;
         let mut old = std::mem::replace(&mut self.periph, periph::Peripherals::new(mac));
+        if self.service.is_some() { crate::service::reset_ports(&mut self.periph); }
         let sd_base = old.sd_cycle_base + old.clock_cycles();
         let p = &mut self.periph;
         // The host AP and network survive a guest reboot; only the MAC and relay queues reset.

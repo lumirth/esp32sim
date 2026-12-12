@@ -24,7 +24,7 @@ fn package_and_reset_straps() {
 #[ignore = "needs the S3 mask ROM and hello images from tools/fetch-demo-assets.sh"]
 fn normal_and_download_rom_boot() {
     let dir = std::path::PathBuf::from(std::env::var_os("ESP32SIM_ROM_DIR").expect("set ESP32SIM_ROM_DIR to web/wasm/fw"));
-    for (download,priced) in [(true,false),(false,false),(false,true)] {
+    for (download,priced) in [(true,0),(false,0),(false,1),(false,2)] {
         let (mut m,_) = machine(Inputs { download,..Default::default() });
         m.load_rom(&std::fs::read(dir.join("esp32s3_rev0_rom.elf")).unwrap()).unwrap();
         for (offset,name) in [(0,"hello-bootloader.bin"),(0x8000,"hello-ptable.bin"),(0x10000,"hello_world.bin")] {
@@ -32,7 +32,10 @@ fn normal_and_download_rom_boot() {
         }
         m.console.capture = true;
         m.console.mask = 3;
-        let mut time = if priced {
+        let mut time = if priced == 2 {
+            esp32s3::service::attach(&mut m,esp32s3::service::Profile::payload_only()).unwrap();
+            Timeline::default()
+        } else if priced == 1 {
             m.set_cost_model(Box::new(esp32s3::ApproximateCostModel::default())).unwrap();
             Timeline::default()
         } else { Timeline::batched(&mut m,2,64).unwrap() };
@@ -42,6 +45,9 @@ fn normal_and_download_rom_boot() {
             let until = m.bus.cycles + 2_400_000;
             time.run_to(&mut m,until).unwrap();
             if String::from_utf8_lossy(&m.console.uart0).contains(message) { break; }
+        }
+        if let Some(s) = m.bus.observations() {
+            assert!(s.fills[1] > 0 && s.hits[1] > 0 && s.unsupported.is_none(),"{s:?}");
         }
         let text = String::from_utf8_lossy(&m.console.uart0);
         assert!(text.contains(message), "expected {message}, got {text}");

@@ -1,5 +1,6 @@
 pub mod clocks;
 pub mod timeline;
+pub mod service;
 pub mod board;
 pub mod bus;
 pub mod periph;

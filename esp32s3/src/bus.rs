@@ -5,6 +5,7 @@ use crate::board::Board;
 mod dma;
 mod flash;
 pub use flash::FlashTiming;
+pub(crate) use dma::Arbiter;
 pub use dma::{DmaDescriptorFault, DmaDescriptorWord};
 use dma::{Spi2DmaCompletion, SpiTxFifo};
 #[cfg(test)]
@@ -64,6 +65,7 @@ pub struct SocBus {
     pub board: Board,
     uart_pins: bool,
     pub cycles: u64,
+    pub(crate) service: Option<Box<crate::service::Service>>,
     pub last_fault: Option<(u32, bool)>,
     pub spi2_dma_fault: Option<DmaDescriptorFault>,
     /// Experimental register-derived SPI2 wire timing; disabled for baseline runs.
@@ -71,6 +73,7 @@ pub struct SocBus {
     spi2_scheduled: Option<(u64, Spi2DmaCompletion)>,
     spi_tx_fifo: [SpiTxFifo; crate::periph::GDMA_CHANNELS],
     spi2_pins: Option<esp_soc::board::SpiPins>,
+    spi_stream: Option<Box<dma::Stream>>,
     spi3_remaining: u64,
     spi3_fetch_cost: u32,
     spi3_fetch_left: u64,
@@ -194,7 +197,7 @@ static BUS_EPOCHS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 const UART_FIFOS: [u32; 3] = [0x6000_0000, 0x6001_0000, 0x6002_e000];
 
 impl SocBus {
-    pub(crate) fn cancel_spi2_timing(&mut self) { self.spi_tx_fifo = Default::default(); self.spi2_scheduled = None; self.spi2_pins = None; self.spi3_pins = None; self.spi3_remaining = 0; self.spi3_fetch_left = 0; self.spi3_dma = None; }
+    pub(crate) fn cancel_spi2_timing(&mut self) { self.spi_stream = None; self.spi_tx_fifo = Default::default(); self.spi2_scheduled = None; self.spi2_pins = None; self.spi3_pins = None; self.spi3_remaining = 0; self.spi3_fetch_left = 0; self.spi3_dma = None; }
 
     pub fn new(flash_size: usize, psram_size: usize, mac: [u8; 6]) -> Self { Self::with_sizes(flash_size, psram_size, mac) }
     pub fn with_sizes(flash_size: usize, psram_size: usize, mac: [u8; 6]) -> Self {
@@ -202,8 +205,8 @@ impl SocBus {
             ble: Default::default(),
             sram: vec![0; SRAM_SIZE], irom: vec![0; (IROM_MASK_HIGH - IROM_MASK_LOW) as usize], drom: vec![0; (DROM_MASK_HIGH - DROM_MASK_LOW) as usize],
             rtc_fast: vec![0; 8192], rtc_slow: vec![0; 8192], flash: vec![0xff; flash_size], flash_log: None, die: Default::default(), psram: vec![0; psram_size],
-            mmu: [MMU_INVALID; MMU_ENTRIES], periph: Peripherals::new(mac), board: Box::new(crate::board::Atech14::new()), uart_pins: false, cycles: 0, last_fault: None, spi2_dma_fault: None, irq_dirty: false, ena_latency: Default::default(), gpio_events: None, debug: Default::default(), board_edges: true,
-            spi2_timing: false, spi_tx_fifo: Default::default(), spi2_scheduled: None, spi2_pins: None, spi3_remaining: 0, spi3_fetch_cost: 0, spi3_fetch_left: 0, spi3_dma: None, spi3_dma_fault: None, spi3_pins: None,
+            mmu: [MMU_INVALID; MMU_ENTRIES], periph: Peripherals::new(mac), board: Box::new(crate::board::Atech14::new()), uart_pins: false, cycles: 0, service: None, last_fault: None, spi2_dma_fault: None, irq_dirty: false, ena_latency: Default::default(), gpio_events: None, debug: Default::default(), board_edges: true,
+            spi2_timing: false, spi_tx_fifo: Default::default(), spi2_scheduled: None, spi2_pins: None, spi_stream: None, spi3_remaining: 0, spi3_fetch_cost: 0, spi3_fetch_left: 0, spi3_dma: None, spi3_dma_fault: None, spi3_pins: None,
             tlb: vec![TlbEntry::EMPTY; TLB_SIZE], page_ver: Vec::new(), ver_base: [0; 7], flash_epoch: BUS_EPOCHS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 32, code_blk: Vec::new(), tick_pending: 0, tick_budget: 0, defer_mmio: false, mmio_deferred: false, vq_violations: 0,
             approximate_cache: None, approximate_cache_pending: 0, approximate_cache_fast_internal: false, approximate_cache_inline: false,
             approximate_cache_yield_miss: false, usb_host: false,
@@ -529,6 +532,9 @@ impl SocBus {
         }
         let a = addr & !3;
         if a >> 12 == 0x60028 { return self.sdmmc_read(addr); }
+        if a >> 12 == 0x6003f && self.service.is_some() {
+            if let Some(status) = self.stream_status(a & 0xfff) { return status; }
+        }
         let Some(port) = UART_FIFOS.iter().position(|&f| f == a) else { return self.periph.read32(addr) };
         // RXFIFO_FULL follows the FIFO level (`Uart::read`): the mask ROM's shared UART handler reads one FIFO and never
         // clears the interrupt, so a falling level must reach the CPU.
@@ -608,10 +614,22 @@ impl SocBus {
         if a & !0xfff == 0x60025000 && self.periph.clock.rates.is_some() && self.periph.system.read(0x20) & (1<<16) != 0 { return; }
         let start_spi3 = a == PERIPH_BASE + 0x25_000 && v & (1 << 24) != 0 &&
             !self.periph.spi3.has_pending_transfer() && self.periph.spi3.dma_tx_pending.is_none();
+        if let Some(service) = &mut self.service {
+            service.grants.control(a,v);
+            if a >> 12 == 0x6003f && self.periph.system.read(0x24) & 64 != 0 { return; }
+            if a == 0x600c0024 && v & 64 != 0 {
+                self.periph.gdma = esp_periph::Gdma::new();
+                for c in &mut self.periph.gdma.out { c.conf0 = 8; }
+                self.spi_tx_fifo = Default::default();
+                service.stats.occupancy = 0;
+            }
+        }
+        if self.spi_stream.is_some() && self.stream_control(a,v,start_spi3) { return; }
         if start_spi3 {
             self.spi3_pins = self.board.uses_spi_pins().then(|| self.periph.spi3_pins());
         }
         self.periph.write32(a, v);
+        if let Some(s) = &mut self.service { s.control(a,v); }
         if self.periph.clock.rates.is_some() {
             if start_spi3 {
                 self.spi3_remaining = self.periph.spi3.wire_source_cycles();
@@ -651,6 +669,10 @@ impl SocBus {
         }
         self.complete_spi2_dma();
         self.deliver_spi2_transfer();
+        if self.service.is_some() {
+            if start_spi3 { self.start_stream(); }
+            if start_spi3 || a >> 12 == 0x6003f || a == 0x600c001c { self.arbitrate(); }
+        }
         self.complete_spi3_dma();
         self.deliver_spi3_transfer();
         // Resolved output changes can raise edge or level input interrupts.
@@ -1034,6 +1056,10 @@ impl SocBus {
             let r = self.periph.clock.rates.as_ref().unwrap();
             budget = budget.min(r.spi_wait(xtal, self.periph.clock_cycles(), if self.spi3_fetch_left != 0 { self.spi3_fetch_left } else { self.spi3_remaining }).clamp(1, u64::from(cap)) as u32);
         }
+        if let Some(due) = self.spi_stream.as_ref().and_then(|s| s.deadline())
+            .or_else(|| self.service.as_ref().and_then(|s| s.grants.deadline())) {
+            budget = budget.min(due.saturating_sub(self.periph.clock_cycles()).clamp(1,u64::from(cap)) as u32);
+        }
         if let Some(t) = self.periph.usb.until_frame() { budget = budget.min(t as u32); }
         if let Some((deadline, _)) = &self.spi2_scheduled {
             let until = u64::from(self.tick_pending).saturating_add(deadline.saturating_sub(self.cycles));
@@ -1124,12 +1150,13 @@ impl SocBus {
         if self.board_edges { self.irq_dirty |= esp_soc::gpio::drain_board_inputs(&mut *self.board, &mut self.periph.gpio, &mut self.gpio_events, self.cycles); }
         self.complete_spi2_dma();
         self.deliver_spi2_transfer();
+        if self.service.is_some() { self.service_dma(); }
         self.complete_spi3_dma();
         self.deliver_spi3_transfer();
         self.dma_i2s_step(cycles as u64);
         self.dma_cam_step(cycles as u64);
         self.dma_lcd_step(cycles as u64);
-        self.dma_m2m_step();
+        if self.service.is_none() { self.dma_m2m_step(); }
         if !self.periph.wifi.tx_pending.is_empty() { self.wifi_tx_step(); }
         if self.periph.aes.dma_pending { self.aes_dma_step(); }
         if self.periph.sha.dma_pending { self.sha_dma_step(); }

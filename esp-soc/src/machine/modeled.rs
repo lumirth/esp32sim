@@ -183,7 +183,7 @@ impl<S: Soc> Machine<S> {
             let now = self.bus.cpu_cycles();
             let Some(core) = (0..S::CORES)
                 .filter(|&i| on[i] && (force_idle || !self.cores[i].waiting() || self.cores[i].irq_pending()))
-                .filter(|&i| self.model_ready_at[i] <= now)
+                .filter(|&i| self.model_ready_at[i] <= now && self.bus.service_wait(i) == 0)
                 .min_by_key(|&i| (self.model_ready_at[i], i))
             else { self.drain_console(); return Stop::Halted };
 
@@ -257,7 +257,7 @@ impl<S: Soc> Machine<S> {
             if let Some(stop) = self.observe_idle_pcs(&on[..S::CORES]) { return Err(stop); }
             let next_core = (0..S::CORES)
                 .filter(|&i| on[i] && (force_idle || !self.cores[i].waiting() || self.cores[i].irq_pending()))
-                .map(|i| self.model_ready_at[i].max(now))
+                .map(|i| self.model_ready_at[i].max(now.saturating_add(self.bus.service_wait(i))))
                 .min();
             if next_core == Some(now) { return Ok(()); }
 
@@ -286,7 +286,8 @@ impl<S: Soc> Machine<S> {
 
     fn advance_modeled_time(&mut self, target: u64, on: &[bool; 4]) {
         for (i, &enabled) in on.iter().enumerate().take(S::CORES) {
-            if enabled && self.cores[i].waiting() && !self.cores[i].irq_pending() && self.model_ready_at[i] < target {
+            if enabled && self.model_ready_at[i] < target &&
+                ((self.cores[i].waiting() && !self.cores[i].irq_pending()) || self.bus.service_wait(i) != 0) {
                 let mut remaining = target - self.model_ready_at[i];
                 while remaining != 0 {
                     let step = remaining.min(u32::MAX as u64) as u32;
@@ -351,7 +352,8 @@ impl<S: Soc> Machine<S> {
         if self.exceptions >= self.dbg.stop_after_exceptions { return Err(Stop::Exceptions(self.exceptions)); }
 
         let facts = ExecutionFacts { core, outcome, accesses: &accesses };
-        let result = self.cost.as_mut().expect("modeled path requires an attached model").cycles_at(&facts, self.bus.cpu_cycles());
+        let result = self.cost.as_mut().expect("modeled path requires an attached model").cycles_at(&facts, self.bus.cpu_cycles())
+            .and_then(|cycles| { self.bus.account_execution(&facts)?; Ok(cycles) });
         self.model_accesses = accesses;
         match result {
             Ok(0) => Err(Stop::CostModel { core, pc, reason: "cost model returned zero cycles".into() }),

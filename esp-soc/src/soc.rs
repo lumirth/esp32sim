@@ -169,6 +169,10 @@ pub trait SocBus: Bus {
     /// Shared CPU edges since start. Unlike reference time, this stops in light sleep.
     /// Core-ready times and resource occupancy are denominated in these edges.
     fn cpu_cycles(&self) -> u64 { self.cycles() }
+    /// Optional device-time service behind a recorded instruction. Re-evaluate
+    /// the remaining clocks at each boundary, including after frequency changes.
+    fn account_execution(&mut self, _facts: &emu_core::ExecutionFacts<'_>) -> Result<(),String> { Ok(()) }
+    fn service_wait(&self, _core: usize) -> u64 { 0 }
     /// When another core can issue now, give it a turn before a second instruction.
     fn interleave_ready_cores(&self) -> bool { false }
     /// A register access invalidated the assumptions used to size this batch.

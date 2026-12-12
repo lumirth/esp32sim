@@ -1,6 +1,9 @@
 //! GDMA transfer engines and descriptor access.
 use super::*;
 use std::collections::HashSet;
+mod stream;
+pub(super) use stream::Stream;
+pub(crate) use stream::Arbiter;
 
 pub(super) const SPI2_DMA_DESCRIPTOR_STEP_BUDGET: usize = 1024;
 use esp_periph::gdma::GDMA_DESCRIPTOR_STEP_BUDGET;
@@ -126,6 +129,7 @@ impl SocBus {
     /// (SOC_GDMA_TRIG_PERIPH_SPI3). Keep writeback and DONE pending through the last edge.
     #[inline(always)]
     pub(super) fn complete_spi3_dma(&mut self) {
+        if self.spi_stream.is_some() { return; }
         if self.spi3_dma.is_some() {
             if self.spi3_remaining == 0 { let dma = self.spi3_dma.take().unwrap(); self.commit_spi2_dma(dma); }
         } else if self.spi3_fetch_left == 0 && self.periph.spi3.dma_tx_pending.is_some() {
@@ -216,7 +220,7 @@ impl SocBus {
     pub(super) fn deliver_spi2_transfer(&mut self) { if self.periph.spi2.has_pending_transfer() { self.deliver_gpspi_transfer(2); } }
     /// The same for SPI3 (the board's `host` 3).
     #[inline(always)]
-    pub(super) fn deliver_spi3_transfer(&mut self) { if self.spi3_remaining == 0 && self.periph.spi3.has_pending_transfer() { self.deliver_gpspi_transfer(3); } }
+    pub(super) fn deliver_spi3_transfer(&mut self) { if self.spi_stream.is_none() && self.spi3_remaining == 0 && self.periph.spi3.has_pending_transfer() { self.deliver_gpspi_transfer(3); } }
 
     #[inline(never)]
     fn deliver_gpspi_transfer(&mut self, host: u8) {
