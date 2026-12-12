@@ -1,0 +1,614 @@
+{
+ "pairs": 3,
+ "workloads": {
+  "s3-hello": {
+   "command": [
+    "esp32sim",
+    "--boot",
+    "rom",
+    "--rom",
+    "web/wasm/fw/esp32s3_rev0_rom.elf",
+    "--board",
+    "none",
+    "--bootloader",
+    "web/wasm/fw/public/hello-bootloader.bin",
+    "--ptable",
+    "web/wasm/fw/public/hello-ptable.bin",
+    "--app",
+    "web/wasm/fw/public/hello_world.bin",
+    "--max-seconds",
+    "30",
+    "--no-dump"
+   ],
+   "load_before": [
+    54.02587890625,
+    43.8876953125,
+    30.08056640625
+   ],
+   "runs": [
+    {
+     "user_s": 0.44,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "new",
+     "pair": "warmup",
+     "order": "N->B"
+    },
+    {
+     "user_s": 0.42,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "base",
+     "pair": "warmup",
+     "order": "N->B"
+    },
+    {
+     "user_s": 0.43,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair1",
+     "order": "B->N"
+    },
+    {
+     "user_s": 0.45,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair1",
+     "order": "B->N"
+    },
+    {
+     "user_s": 0.44,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair2",
+     "order": "N->B"
+    },
+    {
+     "user_s": 0.42,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair2",
+     "order": "N->B"
+    },
+    {
+     "user_s": 0.42,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair3",
+     "order": "B->N"
+    },
+    {
+     "user_s": 0.5,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair3",
+     "order": "B->N"
+    }
+   ],
+   "load_after": [
+    49.939453125,
+    43.20849609375,
+    29.921875
+   ],
+   "summary": {
+    "base_median_s": 0.42,
+    "new_median_s": 0.45,
+    "change_pct": 7.14,
+    "base_range_s": [
+     0.42,
+     0.43
+    ],
+    "new_range_s": [
+     0.44,
+     0.5
+    ],
+    "new_slower_pairs": 3,
+    "identical_work_and_console": true,
+    "insns": [
+     11925252,
+     6774203
+    ],
+    "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079"
+   }
+  },
+  "c3-hello": {
+   "command": [
+    "esp32sim-c3",
+    "--boot",
+    "rom",
+    "--rom",
+    "web/wasm/fw/esp32c3_rev3_rom.elf",
+    "--flash-mb",
+    "4",
+    "--bootloader",
+    "web/wasm/fw/public/c3-hello-bootloader.bin",
+    "--ptable",
+    "web/wasm/fw/public/c3-hello-ptable.bin",
+    "--app",
+    "web/wasm/fw/public/c3-hello_world.bin",
+    "--max-seconds",
+    "30",
+    "--no-dump"
+   ],
+   "load_before": [
+    49.939453125,
+    43.20849609375,
+    29.921875
+   ],
+   "runs": [
+    {
+     "user_s": 4.72,
+     "insns": [
+      4800000000
+     ],
+     "console_sha256": "3b9d8d3eb053a97670f11896674e70ffc968fd7a803cb2cdc5c051414af94efd",
+     "exit": 0,
+     "side": "new",
+     "pair": "warmup",
+     "order": "N->B"
+    },
+    {
+     "user_s": 4.82,
+     "insns": [
+      4800000000
+     ],
+     "console_sha256": "3b9d8d3eb053a97670f11896674e70ffc968fd7a803cb2cdc5c051414af94efd",
+     "exit": 0,
+     "side": "base",
+     "pair": "warmup",
+     "order": "N->B"
+    },
+    {
+     "user_s": 4.76,
+     "insns": [
+      4800000000
+     ],
+     "console_sha256": "3b9d8d3eb053a97670f11896674e70ffc968fd7a803cb2cdc5c051414af94efd",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair1",
+     "order": "B->N"
+    },
+    {
+     "user_s": 4.91,
+     "insns": [
+      4800000000
+     ],
+     "console_sha256": "3b9d8d3eb053a97670f11896674e70ffc968fd7a803cb2cdc5c051414af94efd",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair1",
+     "order": "B->N"
+    },
+    {
+     "user_s": 5.03,
+     "insns": [
+      4800000000
+     ],
+     "console_sha256": "3b9d8d3eb053a97670f11896674e70ffc968fd7a803cb2cdc5c051414af94efd",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair2",
+     "order": "N->B"
+    },
+    {
+     "user_s": 4.63,
+     "insns": [
+      4800000000
+     ],
+     "console_sha256": "3b9d8d3eb053a97670f11896674e70ffc968fd7a803cb2cdc5c051414af94efd",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair2",
+     "order": "N->B"
+    },
+    {
+     "user_s": 4.64,
+     "insns": [
+      4800000000
+     ],
+     "console_sha256": "3b9d8d3eb053a97670f11896674e70ffc968fd7a803cb2cdc5c051414af94efd",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair3",
+     "order": "B->N"
+    },
+    {
+     "user_s": 4.88,
+     "insns": [
+      4800000000
+     ],
+     "console_sha256": "3b9d8d3eb053a97670f11896674e70ffc968fd7a803cb2cdc5c051414af94efd",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair3",
+     "order": "B->N"
+    }
+   ],
+   "load_after": [
+    28.48291015625,
+    38.54052734375,
+    28.82080078125
+   ],
+   "summary": {
+    "base_median_s": 4.64,
+    "new_median_s": 4.91,
+    "change_pct": 5.82,
+    "base_range_s": [
+     4.63,
+     4.76
+    ],
+    "new_range_s": [
+     4.88,
+     5.03
+    ],
+    "new_slower_pairs": 3,
+    "identical_work_and_console": true,
+    "insns": [
+     4800000000
+    ],
+    "console_sha256": "3b9d8d3eb053a97670f11896674e70ffc968fd7a803cb2cdc5c051414af94efd"
+   }
+  },
+  "c6-hello": {
+   "command": [
+    "esp32sim-c6",
+    "--boot",
+    "rom",
+    "--rom",
+    "web/wasm/fw/esp32c6_rev0_rom.elf",
+    "--flash-mb",
+    "4",
+    "--bootloader",
+    "web/wasm/fw/public/c6-hello-bootloader.bin",
+    "--ptable",
+    "web/wasm/fw/public/c6-hello-ptable.bin",
+    "--app",
+    "web/wasm/fw/public/c6-hello_world.bin",
+    "--max-seconds",
+    "30",
+    "--no-dump"
+   ],
+   "load_before": [
+    28.48291015625,
+    38.54052734375,
+    28.82080078125
+   ],
+   "runs": [
+    {
+     "user_s": 2.71,
+     "insns": [
+      4800000000
+     ],
+     "console_sha256": "bd69fbb9ac5c677337a293c1ec0ff7941306eec82c499290917a7c42360f86ad",
+     "exit": 0,
+     "side": "new",
+     "pair": "warmup",
+     "order": "N->B"
+    },
+    {
+     "user_s": 2.53,
+     "insns": [
+      4800000000
+     ],
+     "console_sha256": "bd69fbb9ac5c677337a293c1ec0ff7941306eec82c499290917a7c42360f86ad",
+     "exit": 0,
+     "side": "base",
+     "pair": "warmup",
+     "order": "N->B"
+    },
+    {
+     "user_s": 2.57,
+     "insns": [
+      4800000000
+     ],
+     "console_sha256": "bd69fbb9ac5c677337a293c1ec0ff7941306eec82c499290917a7c42360f86ad",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair1",
+     "order": "B->N"
+    },
+    {
+     "user_s": 2.64,
+     "insns": [
+      4800000000
+     ],
+     "console_sha256": "bd69fbb9ac5c677337a293c1ec0ff7941306eec82c499290917a7c42360f86ad",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair1",
+     "order": "B->N"
+    },
+    {
+     "user_s": 2.78,
+     "insns": [
+      4800000000
+     ],
+     "console_sha256": "bd69fbb9ac5c677337a293c1ec0ff7941306eec82c499290917a7c42360f86ad",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair2",
+     "order": "N->B"
+    },
+    {
+     "user_s": 2.53,
+     "insns": [
+      4800000000
+     ],
+     "console_sha256": "bd69fbb9ac5c677337a293c1ec0ff7941306eec82c499290917a7c42360f86ad",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair2",
+     "order": "N->B"
+    },
+    {
+     "user_s": 2.54,
+     "insns": [
+      4800000000
+     ],
+     "console_sha256": "bd69fbb9ac5c677337a293c1ec0ff7941306eec82c499290917a7c42360f86ad",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair3",
+     "order": "B->N"
+    },
+    {
+     "user_s": 2.66,
+     "insns": [
+      4800000000
+     ],
+     "console_sha256": "bd69fbb9ac5c677337a293c1ec0ff7941306eec82c499290917a7c42360f86ad",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair3",
+     "order": "B->N"
+    }
+   ],
+   "load_after": [
+    20.41015625,
+    35.83056640625,
+    28.1240234375
+   ],
+   "summary": {
+    "base_median_s": 2.54,
+    "new_median_s": 2.66,
+    "change_pct": 4.72,
+    "base_range_s": [
+     2.53,
+     2.57
+    ],
+    "new_range_s": [
+     2.64,
+     2.78
+    ],
+    "new_slower_pairs": 3,
+    "identical_work_and_console": true,
+    "insns": [
+     4800000000
+    ],
+    "console_sha256": "bd69fbb9ac5c677337a293c1ec0ff7941306eec82c499290917a7c42360f86ad"
+   }
+  },
+  "pocket-tank": {
+   "command": [
+    "esp32sim",
+    "--boot",
+    "rom",
+    "--rom",
+    "web/wasm/fw/esp32s3_rev0_rom.elf",
+    "--board",
+    "waveshare-amoled18-v2",
+    "--flash-mb",
+    "16",
+    "--psram-mb",
+    "8",
+    "--bootloader",
+    "web/wasm/fw/public/pocket-tank-bootloader.bin",
+    "--ptable",
+    "web/wasm/fw/public/pocket-tank-ptable.bin",
+    "--app",
+    "web/wasm/fw/public/pocket-tank.bin",
+    "--flash-at",
+    "0x290000=web/wasm/fw/local/model_q4.bin",
+    "--max-seconds",
+    "8",
+    "--no-dump"
+   ],
+   "load_before": [
+    20.41015625,
+    35.83056640625,
+    28.1240234375
+   ],
+   "runs": [
+    {
+     "user_s": 13.23,
+     "insns": [
+      1114690425,
+      1126083074
+     ],
+     "console_sha256": "e2c0a6c8fc73191cf38821d00e36c64d7ada01d16a5cfd6bfe056ec1002346f8",
+     "exit": 0,
+     "side": "new",
+     "pair": "warmup",
+     "order": "N->B"
+    },
+    {
+     "user_s": 13.1,
+     "insns": [
+      1114690425,
+      1126083074
+     ],
+     "console_sha256": "e2c0a6c8fc73191cf38821d00e36c64d7ada01d16a5cfd6bfe056ec1002346f8",
+     "exit": 0,
+     "side": "base",
+     "pair": "warmup",
+     "order": "N->B"
+    },
+    {
+     "user_s": 13.01,
+     "insns": [
+      1114690425,
+      1126083074
+     ],
+     "console_sha256": "e2c0a6c8fc73191cf38821d00e36c64d7ada01d16a5cfd6bfe056ec1002346f8",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair1",
+     "order": "B->N"
+    },
+    {
+     "user_s": 13.05,
+     "insns": [
+      1114690425,
+      1126083074
+     ],
+     "console_sha256": "e2c0a6c8fc73191cf38821d00e36c64d7ada01d16a5cfd6bfe056ec1002346f8",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair1",
+     "order": "B->N"
+    },
+    {
+     "user_s": 13.02,
+     "insns": [
+      1114690425,
+      1126083074
+     ],
+     "console_sha256": "e2c0a6c8fc73191cf38821d00e36c64d7ada01d16a5cfd6bfe056ec1002346f8",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair2",
+     "order": "N->B"
+    },
+    {
+     "user_s": 13.2,
+     "insns": [
+      1114690425,
+      1126083074
+     ],
+     "console_sha256": "e2c0a6c8fc73191cf38821d00e36c64d7ada01d16a5cfd6bfe056ec1002346f8",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair2",
+     "order": "N->B"
+    },
+    {
+     "user_s": 14.71,
+     "insns": [
+      1114690425,
+      1126083074
+     ],
+     "console_sha256": "e2c0a6c8fc73191cf38821d00e36c64d7ada01d16a5cfd6bfe056ec1002346f8",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair3",
+     "order": "B->N"
+    },
+    {
+     "user_s": 14.94,
+     "insns": [
+      1114690425,
+      1126083074
+     ],
+     "console_sha256": "e2c0a6c8fc73191cf38821d00e36c64d7ada01d16a5cfd6bfe056ec1002346f8",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair3",
+     "order": "B->N"
+    }
+   ],
+   "load_after": [
+    12.57421875,
+    27.42626953125,
+    25.73291015625
+   ],
+   "summary": {
+    "base_median_s": 13.2,
+    "new_median_s": 13.05,
+    "change_pct": -1.14,
+    "base_range_s": [
+     13.01,
+     14.71
+    ],
+    "new_range_s": [
+     13.02,
+     14.94
+    ],
+    "new_slower_pairs": 2,
+    "identical_work_and_console": true,
+    "insns": [
+     1114690425,
+     1126083074
+    ],
+    "console_sha256": "e2c0a6c8fc73191cf38821d00e36c64d7ada01d16a5cfd6bfe056ec1002346f8"
+   }
+  }
+ },
+ "sha256": {
+  "web/wasm/fw/esp32c3_rev3_rom.elf": "19ac22e08707df926fb0cf4c54795d4067b983fae8635f396ded173a6d78fc3c",
+  "web/wasm/fw/esp32c6_rev0_rom.elf": "788e1d38724aeb8fd974fa10c4a7b089c02627d35342ce84b9e0b12b239f3551",
+  "web/wasm/fw/esp32s3_rev0_rom.elf": "c0ce0f338d1de1bdc6efbef1591779a2a42c1ab7d759d3c6ae8ae63a7dd34cfd",
+  "web/wasm/fw/local/model_q4.bin": "b200bf87c78dc85c4d727f68941ac0b83cced9827037cc169cd2122d71002c2a",
+  "web/wasm/fw/public/c3-hello-bootloader.bin": "3eaeaa5fb91d462a6ce6dbd8f8d488c8dc059216bc5841e50b784aea8348eb7b",
+  "web/wasm/fw/public/c3-hello-ptable.bin": "7f00b6c042a89b15b0cac534f82ed988caf29278ff5700b0c511eb1b5bb7c820",
+  "web/wasm/fw/public/c3-hello_world.bin": "3fd8606fd2fb10d2387ed4d238e16e7f80cd4832f380da02f0128f7bf4e0e8be",
+  "web/wasm/fw/public/c6-hello-bootloader.bin": "88fd358b406ebc874cda1f4d14c1fd50d37cd064a1826192ee275ce67741ff75",
+  "web/wasm/fw/public/c6-hello-ptable.bin": "7f00b6c042a89b15b0cac534f82ed988caf29278ff5700b0c511eb1b5bb7c820",
+  "web/wasm/fw/public/c6-hello_world.bin": "e302a3769d3122759ea85ed6caff857da36f558f83f9bf0eb652276657de0131",
+  "web/wasm/fw/public/hello-bootloader.bin": "7efecb4df4463ece11ab286068a505ecd174f66fd4aacc53d887fcb9c18f0579",
+  "web/wasm/fw/public/hello-ptable.bin": "7f00b6c042a89b15b0cac534f82ed988caf29278ff5700b0c511eb1b5bb7c820",
+  "web/wasm/fw/public/hello_world.bin": "d9142e72453e8b71f6903f4dd869a4ee09c34d94cfafcb4f4309f8d2bf9040c9",
+  "web/wasm/fw/public/pocket-tank-bootloader.bin": "9556d59f3a10f6b04fa6d75f3142a66034339afafffbd4bbc3d9a127eaa73859",
+  "web/wasm/fw/public/pocket-tank-ptable.bin": "7af5b28608c91167e00778b7f20622f3b47849efebeb3e64117162d73f3e0508",
+  "web/wasm/fw/public/pocket-tank.bin": "443dd24aed14a509e6df597eb3a02635cc07e0fbee6f04db85a62f4d4dadb113",
+  "target/verify/gbins/esp32sim": "cd9bb28afcb78b770e72990f5c64dcdaba259e48b61772434bb6f27b96409947",
+  "target/verify/base/esp32sim": "1e59ed10406554addd389927618f5c2c3da68fa0aaaaabfd54645c2fb4d57585",
+  "target/verify/gbins/esp32sim-c3": "9a04ef199ce52480132ed0c181149aab7b24e1fc9128edcfbc20f9363bd7da76",
+  "target/verify/base/esp32sim-c3": "f4fc3f130b70428956bcbb10d87d8c5c16376d0d2b8c59012a596c4c71f6ba17",
+  "target/verify/gbins/esp32sim-c6": "ab417d398f028527d073222dd25d4c48595715e4bae3c2100e07429775347b6d",
+  "target/verify/base/esp32sim-c6": "1f4c364e829b901d3853a4f611fa941002f1e47e9417e4dda53085f10e99e75a"
+ },
+ "host": "macOS arm64, rustc 1.100.1, release",
+ "base": "120c5dda",
+ "new": "48515795",
+ "redaction": "Absolute checkout prefixes and wall timestamps removed. Measurements preserved.",
+ "original_sha256": "b886696bfa46b5ca21663b4e4334eee6b3e3d6eb69d702187eb7009c18f2d42a"
+}
