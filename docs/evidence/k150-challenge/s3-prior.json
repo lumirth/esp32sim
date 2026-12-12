@@ -1,0 +1,310 @@
+{
+ "pairs": 9,
+ "workloads": {
+  "s3-hello": {
+   "command": [
+    "esp32sim",
+    "--boot",
+    "rom",
+    "--rom",
+    "web/wasm/fw/esp32s3_rev0_rom.elf",
+    "--board",
+    "none",
+    "--bootloader",
+    "web/wasm/fw/public/hello-bootloader.bin",
+    "--ptable",
+    "web/wasm/fw/public/hello-ptable.bin",
+    "--app",
+    "web/wasm/fw/public/hello_world.bin",
+    "--max-seconds",
+    "30",
+    "--no-dump"
+   ],
+   "load_before": [
+    17.87744140625,
+    25.89990234375,
+    22.90673828125
+   ],
+   "runs": [
+    {
+     "user_s": 0.6,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "new",
+     "pair": "warmup",
+     "order": "N->B"
+    },
+    {
+     "user_s": 0.54,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "base",
+     "pair": "warmup",
+     "order": "N->B"
+    },
+    {
+     "user_s": 0.63,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair1",
+     "order": "B->N"
+    },
+    {
+     "user_s": 0.65,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair1",
+     "order": "B->N"
+    },
+    {
+     "user_s": 0.59,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair2",
+     "order": "N->B"
+    },
+    {
+     "user_s": 0.57,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair2",
+     "order": "N->B"
+    },
+    {
+     "user_s": 0.61,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair3",
+     "order": "B->N"
+    },
+    {
+     "user_s": 0.63,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair3",
+     "order": "B->N"
+    },
+    {
+     "user_s": 0.65,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair4",
+     "order": "N->B"
+    },
+    {
+     "user_s": 0.6,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair4",
+     "order": "N->B"
+    },
+    {
+     "user_s": 0.56,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair5",
+     "order": "B->N"
+    },
+    {
+     "user_s": 0.52,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair5",
+     "order": "B->N"
+    },
+    {
+     "user_s": 0.54,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair6",
+     "order": "N->B"
+    },
+    {
+     "user_s": 0.57,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair6",
+     "order": "N->B"
+    },
+    {
+     "user_s": 0.53,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair7",
+     "order": "B->N"
+    },
+    {
+     "user_s": 0.51,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair7",
+     "order": "B->N"
+    },
+    {
+     "user_s": 0.51,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair8",
+     "order": "N->B"
+    },
+    {
+     "user_s": 0.52,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair8",
+     "order": "N->B"
+    },
+    {
+     "user_s": 0.5,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "base",
+     "pair": "pair9",
+     "order": "B->N"
+    },
+    {
+     "user_s": 0.65,
+     "insns": [
+      11925252,
+      6774203
+     ],
+     "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079",
+     "exit": 0,
+     "side": "new",
+     "pair": "pair9",
+     "order": "B->N"
+    }
+   ],
+   "load_after": [
+    15.38818359375,
+    24.95654296875,
+    22.62255859375
+   ],
+   "summary": {
+    "base_median_s": 0.57,
+    "new_median_s": 0.59,
+    "change_pct": 3.51,
+    "base_range_s": [
+     0.5,
+     0.63
+    ],
+    "new_range_s": [
+     0.51,
+     0.65
+    ],
+    "new_slower_pairs": 5,
+    "identical_work_and_console": true,
+    "insns": [
+     11925252,
+     6774203
+    ],
+    "console_sha256": "8d0fefd490f970541970d7dd4cd588b2e1741a74a67d243cf1e406fb3704f079"
+   }
+  }
+ },
+ "sha256": {
+  "target/verify/abins/esp32sim": "87affb67a62e4254202fc0af7db98c6517deacaffd2500940502e8c15579f2f9",
+  "target/verify/hfinal/esp32sim": "9912e0127a16dd29e3a3845a649f4713442ae0ceb2a4134739f65a9e2da27f6f",
+  "web/wasm/fw/esp32s3_rev0_rom.elf": "c0ce0f338d1de1bdc6efbef1591779a2a42c1ab7d759d3c6ae8ae63a7dd34cfd",
+  "web/wasm/fw/public/hello-bootloader.bin": "7efecb4df4463ece11ab286068a505ecd174f66fd4aacc53d887fcb9c18f0579",
+  "web/wasm/fw/public/hello-ptable.bin": "7f00b6c042a89b15b0cac534f82ed988caf29278ff5700b0c511eb1b5bb7c820",
+  "web/wasm/fw/public/hello_world.bin": "d9142e72453e8b71f6903f4dd869a4ee09c34d94cfafcb4f4309f8d2bf9040c9"
+ },
+ "host": "macOS arm64, rustc 1.100.1, release",
+ "base": "7ba1dd2e",
+ "new": "b3496c4a",
+ "redaction": "Absolute checkout prefixes and wall timestamps removed. Measurements preserved.",
+ "original_sha256": "190067de2be0d4c50c157fcb79e5f46fe8a71d8a50c4d0ea5a77825a50121b0a"
+}

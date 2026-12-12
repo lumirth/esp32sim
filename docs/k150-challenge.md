@@ -1,5 +1,14 @@
 # EX279 · Independent K150 board challenge
 
+[Results](#results-at-b3496c4a) · [Run the checks](#reproduce) · [Evidence](evidence/k150-challenge/README.md)
+
+**The pulse train survived in PCNT while the GPIO handler missed
+seven or eight events.** This happened during flash programming in
+one dual-core diagnostic. Two controls recovered every callback.
+An unrelated display program also exposed a GPIO fault that had made
+a missing resistor invisible. Both outcomes now have short register
+tests that need no firmware.
+
 ## Predictions at aaf9fa17
 
 EX274 exercised FreeRTOS locks. EX275–278 used controlled instructions,
@@ -87,8 +96,7 @@ before interpreting the warning. Preserve any violations.
 ## Reproduce
 
 Use the [fork's normal ROM setup](k150.md#reproduce-the-checks).
-No other project, device, capture or account is needed. The four
-local checks require only Rust. The remaining checks use local builds
+No other project, device, capture or account is needed. The local checks require only Rust. The remaining checks use local builds
 and fail with a missing-input message if explicitly selected without them.
 
 ```sh
@@ -101,7 +109,8 @@ Use a fresh output directory. Set the target through the environment
 so the example does not need a generated configuration in its sources.
 The [probe](../esp32s3/probes/mixed/main/main.c) uses the board's
 [Bosch image under its existing license](../esp32s3/src/board/k150/BOSCH-LICENSE).
-It writes a scratch partition in the simulator. Every run starts
+It writes a scratch partition in the simulator. The fast tests pin the
+8192-byte image by SHA-256 independently of the compiled guest. Every run starts
 with a new flash array.
 
 ```sh
@@ -173,7 +182,7 @@ no claim about electrical margins, panel brightness or visible artifacts.
 ## A failed prediction and a misleading diagnostic at 5f10229d
 
 Forcing QFN56 suppressed the hello frame, but removing both pull-ups
-did **not**. The screen cannot prove correct bus bias. Check G47 and
+did **not**. The screen alone gave false confidence. Check G47 and
 G48 under a weak pulldown with and without the resistors, before and
 after reset, and against an active low. Keep G5 as an unloaded control.
 Keep the display observation separate from this electrical test.
@@ -191,7 +200,7 @@ ready prediction. A one-byte mutation must still mark the image unknown.
 Verify the shared Bosch file against its independently derived digest.
 
 
-### Narrower pull-up prediction
+### Narrower pull-up prediction at b79610b1
 
 Direct pulldown tests distinguished the mutation. M5GFX 0.3.1
 `lgfx/v1/platforms/esp32/common.inl` pinMode sets the open-drain bit,
@@ -203,3 +212,86 @@ pulldown to win without the board resistors. Predict low in that case,
 high with board resistors or push-pull drive, and low with either
 low driver. Change only the drive mode and check for a falling edge.
 Then repeat both hello mutations unchanged.
+
+## Results at b3496c4a
+
+### Independent firmware
+
+The [test runner](../esp32s3/tests/challenge.rs) uses a fresh K150 for
+each boot. ESP-IDF generic_gpio received simultaneous 5 ms holds on
+G4 and G5. Its log gave three high and three low events on G4 and
+three high events on G5, with no G5 falling events.
+
+| Program and input | Board observations | What remains untested |
+| --- | --- | --- |
+| sticky r1_hello, at 1 s | Display on, 6,666 SPI3 transfers, 30,916 gold pixels and 1,484 black | The check distinguishes the two-color frame. It does not read the text. |
+| Same binary, QFN56 selected before boot | No SPI3 transfers, display off | Package selection alone cannot establish the board wiring. |
+| Same binary, G47 and G48 board resistors absent | No SPI3 transfers, display off | A floating line defaults high. No analog rise time was tested. |
+| sticky mic_speaker_demo, Side low at 1.101 s and released at 1.220 s | Green VU, magenta tone, then green VU. SPI3 count rose from 23,397 at 1.1 s to 75,212 at 2.1 s. Observed a routed 22,050 Hz frame clock and 4,867 I²S0 transmit frames. | Both receive byte counters stayed at zero. No microphone, waveform, audible sound or amplitude claim. |
+
+At b79610b1 the open-drain bug had a four-operation reproduction.
+Set a weak pulldown, write high, enable the output and switch to open
+drain. The pad incorrectly stayed high. Resolving the released pad
+through its pulls made the falling-edge check and both firmware
+counterexamples pass. The output register still reads high. This
+change concerns the digital input path. The latch trace alone
+cannot tell a driven high from a released line.
+
+Both sticky builds sent the recognized Bosch bytes. The simulator
+reports the missing INIT_CTRL write once per upload and withholds
+readiness for that sequence. The unmodified programs went on to
+draw. Their displays give no evidence for motion or feature processing.
+The separate IDF diagnostic sends the documented preparation and
+checks status. An injected 100 ms startup instead of the default
+20 ms led to the guest's “sensor not ready” before its workload.
+That fault is deliberately outside the specified limit.
+
+### Where the edges went
+
+Core 0 drives SPI3 display DMA and I²S, changes the CPU lock and
+services the GPIO interrupt. Core 1 optionally programs a fresh
+256-byte flash region. G7 selects the control in the same binary.
+The host polls for the guest's window marker at 1 ms intervals.
+Delays below start at the first observed marker. The 120 G5 pulses
+are high for 62.5 µs every 250 µs. Start times use 240 MHz reference
+ticks. The earliest run starts at 1 ms.
+
+| Flash | First rise (ticks) | PCNT | GPIO callbacks | PCNT on first callback |
+| --- | ---: | ---: | ---: | ---: |
+| Idle | 240000 | 120 | 120 | 1 |
+| Program | 240000 | 120 | 112 | 9 |
+| Program | 270000 | 120 | 113 | 8 |
+| Program | 299999 | 120 | 113 | 8 |
+| Program | 1440000 | 120 | 120 | 1 |
+| Idle, PCNT misrouted to quiet G6 | 240000 | 0 | 120 | 0 |
+
+Only the first callback showed a gap in each early program run. In
+100 µs samples the flash was busy 28 times, last at 2.9 ms. SPI3
+pending with a GDMA descriptor coincided with 27 of those samples.
+This tests overlap at that resolution. It cannot recover the precise
+bus grant order. The handler body is in IRAM, but the service is
+installed without ESP_INTR_FLAG_IRAM. See the
+[IDF description of interrupt availability during flash operations](https://github.com/espressif/esp-idf/blob/v5.5.1/docs/en/api-reference/system/intr_alloc.rst).
+Counting callbacks loses information whenever two arrivals leave
+just one pending bit. In the [short reproduction](../esp32s3/tests/challenge.rs)
+two rises at each of six phases leave one GPIO flag and PCNT=2.
+The threshold interrupt and GPIO interrupt can be cleared independently.
+
+In each correctly routed run the host checked the 2,048 final RGB565
+pixels, the first 512 left-channel samples, a 16 kHz frame clock,
+648 frames in approximately 40.5 ms, and every scratch byte. The
+guest checked Z in the four acceleration frames. Both sides counted
+24 FIFO bytes. The short FIFO test distinguishes stop from overwrite
+by checking the oldest value at conversion 342, after length saturates
+at 341 complete frames. Clock residency included both 80 and 160 MHz.
+The I²S lock prevented a drop to 10 MHz during the measured interval.
+
+These runs use the reference unit, one cycle per instruction and
+a batch limit of 64. The regression checks the direction of the
+early loss and recovery in this model. The exact counts and timing
+are observations. Inferring a physical loss rate, a worst case
+interrupt latency or a preferred acquisition peripheral would
+require additional evidence. PCNT totals alone provide neither pulse
+spacing nor individual pulse widths.
+
+See [build inputs, timings and host comparison](evidence/k150-challenge/README.md).
