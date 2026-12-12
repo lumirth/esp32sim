@@ -28,7 +28,7 @@ pub struct Gpio {
     /// (pin, level) changes of enabled outputs since last drain
     pub changes: Vec<(u8, bool)>,
     pub strap: u32,
-    pull_up: u64, pull_down: u64,
+    pull_up: u64, pull_down: u64, board_pull_up: u64,
     /// Pads whose digital result comes from a chip-specific sampling stage.
     pub sampled: u64,
     external_mask: u64, external_levels: u64,
@@ -42,7 +42,7 @@ impl Gpio {
     /// A GPIO with `pins` pins, at most `GPIO_MAX_PINS` (the P4's 57).
     pub fn with_pins(pins: u8) -> Self {
         assert!(pins as usize <= GPIO_MAX_PINS, "{pins} GPIO pins, at most {GPIO_MAX_PINS}");
-        Gpio { out: 0, enable: 0, input: (1u64 << pins) - 1, status: 0, pin: [0; GPIO_MAX_PINS], func_in_sel: [0x3c; 256], func_out_sel: [0x100; GPIO_MAX_PINS], ram: RegRam::new(), pins, changes: Vec::new(), strap: 0x0f, input_changes: Vec::new(), pull_up: 0, pull_down: 0, sampled: 0, external_mask: 0, external_levels: 0, int_ena_pins: 0, matrix_input_pins: 0, input_select: 0x80 } }
+        Gpio { out: 0, enable: 0, input: (1u64 << pins) - 1, status: 0, pin: [0; GPIO_MAX_PINS], func_in_sel: [0x3c; 256], func_out_sel: [0x100; GPIO_MAX_PINS], ram: RegRam::new(), pins, changes: Vec::new(), strap: 0x0f, input_changes: Vec::new(), pull_up: 0, pull_down: 0, board_pull_up: 0, sampled: 0, external_mask: 0, external_levels: 0, int_ena_pins: 0, matrix_input_pins: 0, input_select: 0x80 } }
     /// The bits of this GPIO's pins.
     fn mask(&self) -> u64 { (1u64 << self.pins) - 1 }
     /// A PIN register by pin number (INT_TYPE 9:7, INT_ENA 17:13), for pins past the S3 map.
@@ -101,11 +101,19 @@ impl Gpio {
         self.pull_down = (self.pull_down & !mask) | if down { mask } else { 0 };
         self.resolve(mask, u64::MAX);
     }
+    /// External resistors strong enough to dominate a weak internal pull-down.
+    /// Either an output driver or a host-held low still wins.
+    pub fn set_board_pull_ups(&mut self, pins: u64) {
+        let changed = self.board_pull_up ^ pins;
+        self.board_pull_up = pins;
+        self.resolve(changed, u64::MAX);
+    }
     /// Preserve host drives across a chip reset, without retaining pad configuration or edges.
     pub fn restore_external(&mut self, old: &Self) {
         self.external_mask = old.external_mask;
         self.external_levels = old.external_levels;
-        self.resolve(self.external_mask, u64::MAX);
+        self.board_pull_up = old.board_pull_up;
+        self.resolve(self.external_mask | self.board_pull_up, u64::MAX);
         self.input_changes.clear();
     }
     // INT_TYPE/INT_ENA: IDF v5.5.4 components/soc/esp32s3/register/soc/gpio_reg.h:278-301.
@@ -116,7 +124,7 @@ impl Gpio {
     pub fn pad_levels(&self) -> u64 {
         // Host-driven levels are ideal digital sources; opposing output drivers do not
         // model electrical contention. Floating and simultaneous pulls retain HIGH.
-        let passive = self.pull_up | !self.pull_down;
+        let passive = self.board_pull_up | self.pull_up | !self.pull_down;
         let driven = (self.out & self.enable) | (passive & !self.enable);
         ((self.external_levels & self.external_mask) | (driven & !self.external_mask)) & self.mask()
     }

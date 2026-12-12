@@ -3,6 +3,7 @@ mod audio;
 pub use audio::Amp;
 mod imu;
 mod power;
+mod wire;
 mod unit;
 pub use unit::{Unit,Pad};
 use esp_soc::board::ProcessorPower;
@@ -43,8 +44,13 @@ pub fn machine(inputs: Inputs) -> (Machine, Shared) {
 pub fn machine_with_unit(inputs: Inputs, unit: Unit) -> Result<(Machine,Shared),&'static str> {
     let clocks = unit.clocks()?;
     let mut bus = SocBus::new(8 << 20, 8 << 20, inputs.mac);
+    // IDF v5.5.1 S3 efuse_defs.h and efuse_reg.h, RD_MAC_SPI_SYS_3.PKG_VERSION.
+    let wafer = bus.periph.efuse.read(0x50);
+    bus.periph.efuse.ram.write(0x50,(wafer & !(7<<21)) | 1<<21); // PICO-1 LGA56
     bus.set_flash_octal(false);
     bus.enable_clocks(clocks);
+    // Internal SDA and SCL, 2.2 kΩ to L2 on K150 v0.6.
+    bus.periph.gpio.set_board_pull_ups(1<<47 | 1<<48);
     bus.enable_quad_flash_timing(unit.flash);
     bus.set_usb_serial_host(inputs.serial_host && inputs.vbus);
     bus.set_reset_cause(1);
@@ -57,10 +63,10 @@ pub fn machine_with_unit(inputs: Inputs, unit: Unit) -> Result<(Machine,Shared),
     let board = Rc::new(RefCell::new(Board {
         pm, imu, unit, rails, pointers:[0;3], release_cpu: None, cold: !rails.l2, boot_low:false,
         lcd: DcsPanel::st7789(), codec: [0;256], now: 0, reset_high: false,
-        release: None, sleep_out: None, ir_gate: false, backlight_pin: false,
+        release: None, long_reset:false, sleep_out: None, ir_gate: false, backlight_pin: false,
         scan: None, irq_drive: None, amp: Amp::default(), violations: Vec::new(), rejected_spi: 0,
     }));
-    bus.board = Box::new(Wiring(board.clone(), inputs));
+    bus.board = Box::new(Wiring(board.clone(), inputs, wire::Wire::default()));
     bus.attach_board_devices();
     let mut m = Machine::new(inputs.mac,bus);
     m.vq_max = 1;
@@ -86,6 +92,7 @@ pub struct Board {
     now: u64,
     reset_high: bool,
     release: Option<u64>,
+    long_reset: bool,
     sleep_out: Option<u64>,
     pub ir_gate: bool,
     pub backlight_pin: bool,
@@ -158,6 +165,7 @@ impl Board {
             if old.codec && !new.codec { self.codec = [0;256]; self.pointers[2] = 0; }
             if old.lcd && !new.lcd {
                 self.lcd = DcsPanel::st7789();
+                self.long_reset = false;
                 self.release = None;
                 self.sleep_out = None;
             }
@@ -214,6 +222,13 @@ impl Board {
         let pulses = (reg==0x53 && value&0x9f==0x83).then_some((value>>5)&3);
         self.settle(pulses);
     }
+    fn panel_reset(&mut self) {
+        // ST7789P3 v1.0 table 8 notes 5–7. Save the mode before reset clears it.
+        self.long_reset = !self.lcd.sleeping;
+        self.release = None;
+        self.sleep_out = None;
+        self.lcd.reset();
+    }
     fn panel_byte(&mut self, v: u8) {
         // ST7789P3 reset and sleep timings. Report the violation, don't invent a failure mode.
         if !self.lcd.dc {
@@ -221,8 +236,14 @@ impl Board {
             let since = self.sleep_out.map_or(u64::MAX, |t| self.now.saturating_sub(t));
             let ms = CPU_HZ / 1000;
             if elapsed < 5*ms || since < 5*ms { self.violations.push("ST7789 command inside 5 ms recovery"); }
+            if v == 1 {
+                if since<120*ms { self.violations.push("SWRESET during sleep out sequence"); }
+                self.long_reset = self.lcd.sleeping;
+                self.release = Some(self.now);
+                self.sleep_out = None;
+            }
             if v == 0x11 {
-                if elapsed < 120*ms { self.violations.push("SLPOUT before reset recovery"); }
+                if self.long_reset && elapsed < 120*ms { self.violations.push("SLPOUT before reset recovery"); }
                 self.sleep_out = Some(self.now);
             }
             if v == 0x10 && since < 120*ms { self.violations.push("SLPIN within 120 ms of SLPOUT"); }
@@ -231,7 +252,8 @@ impl Board {
     }
 }
 
-struct Wiring(Shared,Inputs);
+const ADDRESSES:[u8;3] = [0x6e,0x68,0x18];
+struct Wiring(Shared,Inputs,wire::Wire);
 impl BoardModel for Wiring {
     fn name(&self) -> &'static str { "StickS3 K150" }
     fn input_levels(&self) -> Vec<(u8,bool)> { vec![(0,!self.1.download && self.0.borrow().pm.boot_low_until.is_none()),(3,self.1.gpio3_high),(FRONT,true),(SIDE,true)] }
@@ -249,6 +271,10 @@ impl BoardModel for Wiring {
     fn take_edges(&mut self) -> Vec<esp_soc::board::BoardEdge> {
         let mut b = self.0.borrow_mut();
         let mut edges = Vec::new();
+        if self.2.low && !self.2.delivered {
+            self.2.delivered = true;
+            edges.push(esp_soc::board::BoardEdge { cycle:b.now,pin:47,level:false });
+        }
         let low = b.pm.boot_low_until.is_some();
         if low!=b.boot_low {
             b.boot_low = low;
@@ -263,17 +289,19 @@ impl BoardModel for Wiring {
     }
     fn released_inputs(&mut self) -> Vec<u8> {
         let mut b = self.0.borrow_mut();
-        if b.pm.level(1).is_none() && b.irq_drive.take().is_some() { vec![13] } else { Vec::new() }
+        let mut pins = Vec::new();
+        if b.pm.level(1).is_none() && b.irq_drive.take().is_some() { pins.push(13); }
+        if !self.2.low && self.2.delivered { self.2.delivered = false; pins.push(47); }
+        pins
     }
     fn guest_reset(&mut self, _: u64, _: u32) {
         let mut b = self.0.borrow_mut();
+        self.2.reset();
         if b.pm.l2() && b.release_cpu.is_none() { b.cold = false; }
         b.ir_gate = false;
         b.backlight_pin = false;
         b.reset_high = false;
-        b.release = None;
-        b.sleep_out = None;
-        b.lcd.reset();
+        b.panel_reset();
     }
     fn next_deadline(&self) -> Option<u64> {
         self.0.borrow().next()
@@ -281,11 +309,12 @@ impl BoardModel for Wiring {
     // Clocked S3 already reports pin changes at MMIO issue. Legacy waveform
     // scheduling is mutually exclusive with the independent core timeline.
     fn gpio_waveform_at(&mut self, cycle: u64, routes: esp_soc::pins::PinRoutes<'_>) {
+        self.2.drive(&self.0,routes.software_output(47)!=Some(false),routes.software_output(48)!=Some(false));
         let mut b = self.0.borrow_mut();
         let high = |pin| routes.software_output(pin) == Some(true);
         let released = high(21);
         if released && !b.reset_high { b.release = Some(cycle); }
-        if !released && b.reset_high { b.lcd.reset(); b.release = None; b.sleep_out = None; }
+        if !released && b.reset_high { b.panel_reset(); }
         b.reset_high = released;
         b.lcd.dc = high(45);
         b.ir_gate = high(46);
@@ -302,7 +331,7 @@ impl BoardModel for Wiring {
     fn i2c_devices(&mut self) -> Vec<(u8,u8,Box<dyn I2cDevice>)> {
         let mut devices = Vec::new();
         for controller in 0..2 {
-            for (slot,addr) in [0x6e,0x68,0x18].into_iter().enumerate() {
+            for (slot,addr) in ADDRESSES.into_iter().enumerate() {
                 let chip = Endpoint { board:self.0.clone(),addr,slot,first:true };
                 devices.push((controller,addr,Box::new(chip) as Box<dyn I2cDevice>));
             }

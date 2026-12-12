@@ -583,3 +583,43 @@ fn phase_can_hide_a_pulse_but_not_a_latch() {
         }
     }
 }
+
+#[test]
+fn slpout_wait_depends_on_reset_kind_and_initial_mode() {
+    for (software,asleep,wait) in [(false,true,5*MS),(false,false,120*MS),(true,true,120*MS)] {
+        for at in [wait-1,wait] {
+            let (_,shared) = machine(Default::default());
+            let mut b = shared.borrow_mut();
+            b.lcd.sleeping = asleep;
+            b.release = Some(0);
+            b.advance(10*MS);
+            if software { b.panel_byte(1); } else { b.panel_reset(); b.release = Some(10*MS); }
+            assert!(b.violations.is_empty());
+            b.advance(10*MS+at);
+            b.panel_byte(0x11);
+            assert_eq!(b.violations.is_empty(),at==wait,"software={software}, asleep={asleep}, at={at}");
+        }
+    }
+}
+
+#[test]
+fn one_more_conversion_distinguishes_fifo_stop_and_overwrite() {
+    // Bosch DS000-08 §4.7. The 2048-byte FIFO fits 341 complete frames.
+    for stop in [false,true] {
+        let (mut m,shared) = machine(Default::default());
+        motion(&mut m,&shared);
+        let mut b = shared.borrow_mut();
+        b.imu.acceleration = |t| [if t==32*MS { 1. } else { -1. },0.,0.];
+        b.imu.write(0x48,u8::from(stop),2*MS);
+        b.imu.write(0x49,0x40,2*MS);
+        for n in [340,341,342] {
+            let t = (22+10*n)*MS;
+            b.advance(t);
+            let len = u16::from_le_bytes([b.imu.read(0x24,t),b.imu.read(0x25,t)]);
+            assert_eq!(len,6*n.min(341) as u16);
+        }
+        let now = b.now;
+        let x = i16::from_le_bytes([b.imu.read(0x26,now),b.imu.read(0x26,now)]);
+        assert_eq!(x,if stop { 4096 } else { -4096 });
+    }
+}
