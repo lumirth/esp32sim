@@ -47,3 +47,16 @@ bytes. Treating these as one 168-byte queue is an approximation. The manual
 distinguishes EOF mode at entry and exit. Exact CPU costs, replacement
 policy, overlapping requests, tie order, memory service, the wire startup
 policy and the relative timing of descriptor writes are hypotheses.
+
+## Additional arbitration prediction
+
+The CPU and SPI contention check leaves GDMA vs GDMA untested. TRM §§3.4.3,
+3.4.12 and 3.6.4 give a second independent producer. Connect a transmit
+channel to the receive channel of the same number for a memory copy.
+When both copies have more work and both halves of a pair have priority 9,
+that pair should finish before a priority 0 competitor advances. With
+equal priorities, both must advance before either can monopolize the port.
+An already granted beat finishes first. A competing SPI3 request must obey
+the same rule, even if the CPU frequency changes during the copy. These
+are ordering predictions. A four-byte internal grant and the depth of the
+copy staging buffer are hypotheses.
