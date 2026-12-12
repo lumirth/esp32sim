@@ -27,7 +27,7 @@ pub enum Kind {
     Andq, Orq, Xorq, Notq, Vsl32, Vsr32, Slcxxp, Srcxxp, Slci, Srci, SrcQ { qup: bool, ld: Mode }, Srcmb { w: u8 }, SrsAccx,
     Arith { op: ArithOp, w: u8, ld: bool, st: bool }, Vcmp { cmp: Cmp, w: u8 }, Vrelu { w: u8 }, Vprelu { w: u8 }, Vzip { w: u8 }, Vunzip { w: u8 },
     Vmulas { signed: bool, w: u8, accx: bool, ld: LdKind, qup: bool }, Vsmulas { w: u8, ld: bool }, Cmul { store: bool },
-    LdQr, StQr, MvQr, Unimpl,
+    LdQr, StQr, MvQr, GetGpioIn, Unimpl,
 }
 
 /// Decode a PIE instruction word (bytes 0..3 of the fetch, little-endian). Returns the table index.
@@ -290,6 +290,11 @@ fn exec_table<B: Bus>(cpu: &mut Cpu, bus: &mut B, i: &Insn) -> Result<(), Trap> 
         Kind::LdQr => { let v = ld(cpu, bus, ar!(As).wrapping_add(o.get(Imm) as u32), 16)?; setq!(Qu, v); }
         Kind::StQr => { st(cpu, bus, ar!(As).wrapping_add(o.get(Imm) as u32), 16, q!(Qs))?; }
         Kind::MvQr => { let s = if o.has(Qs) { q!(Qs) } else { q!(Qx) }; let dst = if o.has(Qu) { Qu } else { Qa }; setq!(dst, s); }
+        // ESP32-S3 TRM v1.8 §1.8.16, zero-extend the dedicated eight-bit input.
+        Kind::GetGpioIn => {
+            let value = bus.dedicated_gpio_in(cpu.prid).ok_or(Trap::Unimplemented(cpu.pc, w))?;
+            setar!(Au, u32::from(value));
+        }
         Kind::Unimpl => return Err(Trap::Unimplemented(cpu.pc, w)),
     }
     let extra = match cpu.approximate_pie_mode {

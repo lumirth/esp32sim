@@ -25,6 +25,7 @@ impl<'a, B> RecordingBus<'a, B> {
 }
 
 impl<B: Bus> Bus for RecordingBus<'_, B> {
+    fn dedicated_gpio_in(&mut self, prid: u32) -> Option<u8> { self.bus.dedicated_gpio_in(prid) }
     fn reserve(&mut self, addr: u32) { self.bus.reserve(addr) }
     fn reservation_held(&mut self, addr: u32) -> bool { self.bus.reservation_held(addr) }
     fn read8(&mut self, address: u32) -> Result<u8, Fault> {

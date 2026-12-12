@@ -99,6 +99,8 @@ impl Default for FastCacheLine {
 }
 
 pub trait Bus {
+    /// A dedicated CPU input port, independent of memory accesses. Unavailable on most chips.
+    fn dedicated_gpio_in(&mut self, _prid: u32) -> Option<u8> { None }
     fn read8(&mut self, addr: u32) -> Result<u8, Fault>;
     fn read16(&mut self, addr: u32) -> Result<u16, Fault>;
     fn read32(&mut self, addr: u32) -> Result<u32, Fault>;

@@ -470,7 +470,7 @@ impl Peripherals {
     /// A GPIO matrix input signal's level: the pin IN_SEL names, or the constant inputs 0x38
     /// (one) and 0x3C (zero, the reset value), inverted by IN_INV_SEL (bit 6) (IDF v5.5.4
     /// components/soc/esp32s3/include/soc/gpio_pins.h:13-14).
-    fn matrix_input(&self, signal: usize) -> bool {
+    pub(crate) fn matrix_input(&self, signal: usize) -> bool {
         let sel = self.gpio.func_in_sel[signal];
         let level = match sel & 0x3f { 0x38 => true, 0x3c => false, p => self.gpio.level(p as u8) };
         level ^ (sel & 0x40 != 0)

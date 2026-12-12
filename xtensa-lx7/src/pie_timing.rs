@@ -66,7 +66,7 @@ pub fn effects(p: &PieInsn, o: &Ops) -> QEffects {
         Kind::MvQr => { e.reads = bits(&[Qs, Qx]); e.writes = bits(&[Qu, Qa]); }
         Kind::Ldqa { .. } | Kind::LdAccx | Kind::StAccx | Kind::LdQacc { .. }
         | Kind::StQacc { .. } | Kind::LdUa | Kind::StUa | Kind::Ldf { .. }
-        | Kind::Stf { .. } | Kind::ZeroQacc | Kind::ZeroAccx | Kind::SrsAccx | Kind::Unimpl => {}
+        | Kind::Stf { .. } | Kind::ZeroQacc | Kind::ZeroAccx | Kind::SrsAccx | Kind::GetGpioIn | Kind::Unimpl => {}
     }
     e
 }

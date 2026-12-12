@@ -905,6 +905,22 @@ impl SocBus {
 }
 
 impl Bus for SocBus {
+    // S3 TRM v1.8 §1.5.2.2, table 6.11-1. ESP-IDF v5.5.1 gpio_sig_map.h
+    // PRO_ALONEGPIO_INn / CORE1_GPIO_INn. PRIDs from S3::new_core.
+    fn dedicated_gpio_in(&mut self, prid: u32) -> Option<u8> {
+        let inputs = match prid {
+            0xcdcd => [221,222,223,224,225,226,227,228],
+            0xabab => [129,130,131,252,253,254,255,54],
+            _ => return None,
+        };
+        let mut value = 0;
+        for (bit,signal) in inputs.into_iter().enumerate() {
+            if self.periph.gpio.func_in_sel[signal] & 0x80 != 0 && self.periph.matrix_input(signal) {
+                value |= 1 << bit;
+            }
+        }
+        Some(value)
+    }
     #[inline]
     fn read8(&mut self, addr: u32) -> Result<u8, Fault> { self.read8_access::<true>(addr) }
     fn read8_unpriced(&mut self, addr: u32) -> Result<u8, Fault> { self.read8_access::<false>(addr) }
