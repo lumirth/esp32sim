@@ -65,3 +65,10 @@ predicts a ninth-clock ACK to 0x6e on G47/G48, no ACK to an absent
 address, and two bytes 0x50,0x20 after selecting register zero and
 issuing repeated START. A master NACK should leave SDA released.
 Exercise this without Arduino, including a write and a missing supply.
+
+The GPIO master check passed, but both programs still tried address
+0x32. A separate selection happens first. IDF v5.5.1
+[soc/efuse_defs.h](https://github.com/espressif/esp-idf/blob/v5.5.1/components/soc/esp32s3/include/soc/efuse_defs.h)
+defines PICO as LGA56, code 1. M5GFX chooses the QFN56 list on the generic
+chip's code 0. Expect K150 to advertise code 1 even after a reset while
+the bare S3 keeps 0. Only then should the software probe try PM1.
