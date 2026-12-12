@@ -83,3 +83,110 @@ Expect a 5 ms recovery for hardware reset during Sleep In. Retain
 the 120 ms SLPOUT exclusion after reset from Sleep Out. Software reset
 in Sleep In separately requires the longer wait. Straddle each limit
 before interpreting the warning. Preserve any violations.
+
+## Reproduce
+
+Use the [fork's normal ROM setup](k150.md#reproduce-the-checks).
+No other project, device, capture or account is needed. The four
+local checks require only Rust. The remaining checks use local builds
+and fail with a missing-input message if explicitly selected without them.
+
+```sh
+cargo test --locked -p esp32s3 --test challenge
+cargo test --locked -p esp32s3 --lib board::k150
+```
+
+Build the three ESP-IDF images with an activated v5.5.1 environment.
+Use a fresh output directory. Set the target through the environment
+so the example does not need a generated configuration in its sources.
+The [probe](../esp32s3/probes/mixed/main/main.c) uses the board's
+[Bosch image under its existing license](../esp32s3/src/board/k150/BOSCH-LICENSE).
+It writes a scratch partition in the simulator. Every run starts
+with a new flash array.
+
+```sh
+export K150_CHALLENGE="$PWD/target/k150-challenge"
+export ESP32SIM_ROM_DIR="$PWD/web/wasm/fw"
+export IDF_TARGET=esp32s3
+mkdir -p "$K150_CHALLENGE"
+b="$K150_CHALLENGE/gpio"
+idf.py -C "$IDF_PATH/examples/peripherals/gpio/generic_gpio" -B "$b" -D SDKCONFIG="$b/sdkconfig" build
+b="$K150_CHALLENGE/mixed"
+idf.py -C esp32s3/probes/mixed -B "$b" -D SDKCONFIG="$b/sdkconfig" build
+b="$K150_CHALLENGE/wrong"
+idf.py -C esp32s3/probes/mixed -B "$b" -D SDKCONFIG="$b/sdkconfig" -D WRONG_PIN=ON build
+```
+
+For the two Arduino programs use PlatformIO Core 6.2.0 in a separate
+environment. Verify the checked-out revision before building.
+PlatformIO's platform 6.12.0 used Arduino-ESP32 2.0.17
+(3.20017.241212+sha.dcc1105b), M5Unified and M5GFX 0.3.1 (MIT)
+and ArduinoJson 7.4.3 (MIT). The source permits dependency upgrades.
+Check the versions in the build output before comparing measurements.
+
+```sh
+export PLATFORMIO_CORE_DIR="$K150_CHALLENGE/pio"
+s="$K150_CHALLENGE/sticky"
+git clone https://github.com/martinciu/sticky.git "$s"
+git -C "$s" checkout --detach 5fa42378ea73b6448d697cd651f27c885a8c034b
+pio run -d "$s" -e r1_hello -e mic_speaker_demo
+cp "$PLATFORMIO_CORE_DIR/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" "$K150_CHALLENGE/"
+git -C "$s" diff --exit-code HEAD
+```
+
+Run from the fork root. The host loads bootloader, partition table
+and application at 0, 0x8000 and 0x10000. The PlatformIO images also
+need boot_app0 at 0xe000. The host uses the public mask ROM and starts
+the regular K150 constructor with USB supply and a serial host.
+
+```sh
+tools/fetch-demo-assets.sh --no-linux
+cargo test --locked --release -p esp32s3 --test challenge -- --include-ignored --nocapture --test-threads=1
+```
+
+## What changed in the board
+
+The [K150](../esp32s3/src/board/k150/mod.rs) now sets only PKG_VERSION
+in RD_MAC_SPI_SYS_3, preserving the neighboring wafer revision. The
+bare S3 retains its generic package. The G47 and G48 resistors win over
+weak internal pulldowns. A device can still pull either pin low.
+[Wire](../esp32s3/src/board/k150/wire.rs) receives software I²C on
+those pins. It uses the same device implementations, supply state and
+register pointers as both hardware controllers. The slow GPIO master
+checks an absent address, repeated START, readback, NACK, release and
+removal of BMI270 power without any M5 library.
+
+The wire uses ideal low and released states, a single active master
+and 7-bit addressing. It does not model RC rise time, stretching,
+arbitration, conflicting push-pull drives or minimum setup times.
+The board pull-up approximation assumes a powered processor. A GPIO
+trace is separate from the controller byte scheduler. The tests do not
+establish that simultaneous masters work.
+
+The cold-display warning came from applying the 120 ms delay to every
+hardware reset. The K150 now remembers the pre-reset mode. Independent
+tests send SLPOUT one reference tick early and exactly at 5 ms or
+120 ms. A separate case checks software reset from Sleep In. The warning
+is retained for the early cases. Clearing the original warning makes
+no claim about electrical margins, panel brightness or visible artifacts.
+
+## A failed prediction and a misleading diagnostic at 5f10229d
+
+Forcing QFN56 suppressed the hello frame, but removing both pull-ups
+did **not**. The screen cannot prove correct bus bias. Check G47 and
+G48 under a weak pulldown with and without the resistors, before and
+after reset, and against an active low. Keep G5 as an unloaded control.
+Keep the display observation separate from this electrical test.
+
+Both sticky programs reported an unknown image and thousands of
+out-of-range writes. The 8192 bytes in M5Unified 0.3.1
+`BMI270_config.inl` hash to the same value as Bosch SensorAPI 41129fc.
+`BMI270_Class.inl` resets the device and sends INIT_ADDR and INIT_DATA
+without first writing INIT_CTRL=0. [Bosch DS000-08 §§4.4 and 5.2.64](https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bmi270-ds000.pdf)
+gives a reset value of zero **and** specifies a write of zero. Whether
+an omitted write actually works is unspecified. Capture the bytes for
+diagnostics separately from recognizing the sequence. Predict one
+missing-preparation diagnostic, a recognized image and no supported
+ready prediction. A one-byte mutation must still mark the image unknown.
+Verify the shared Bosch file against its independently derived digest.
+
