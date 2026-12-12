@@ -15,7 +15,7 @@ pub struct Bmi270 {
     pub acceleration: fn(u64)->[f64;3],
     regs: [u8;128],
     reset: u64, settle: u64, ready: Option<u64>,
-    addr: usize, upload: Option<Box<[u8;8192]>>,
+    addr: usize, prepared: bool, upload: Option<Box<[u8;8192]>>,
     pulse_end: Option<u64>, next: u64, period: u64, fresh: bool,
     shadow: Option<([u8;6],u16)>, draining: bool,
     sample: [u8;6], fifo: VecDeque<u8>,
@@ -31,7 +31,7 @@ impl Default for Bmi270 {
         regs[0x49] = 0x10;
         Self { regs, reads:0,drained:0,violations:Vec::new(), unknown_image:false,unsupported_fifo:false,
             acceleration: |_| [0.,0.,1.], reset:0,settle:0,ready:None,ready_delay_us:20_000,
-            addr:0,upload:None,pulse_end:None,next:0,period:CPU_HZ/100,fresh:false,shadow:None,draining:false,sample:[0;6],fifo:VecDeque::new() }
+            addr:0,prepared:false,upload:None,pulse_end:None,next:0,period:CPU_HZ/100,fresh:false,shadow:None,draining:false,sample:[0;6],fifo:VecDeque::new() }
     }
 }
 impl Bmi270 {
@@ -109,18 +109,26 @@ impl Bmi270 {
             0x59 if v == 0 => {
                 if now < self.settle || self.regs[0x7c]&1 != 0 { self.violations.push("BMI270 upload before power save exit"); }
                 if self.ready.is_some() { self.violations.push("BMI270 repeated initialization without reset"); }
+                self.prepared = true;
                 self.upload = Some(Box::new([0xff;8192]));
                 self.addr = 0;
             }
             0x5b | 0x5c => self.addr = 2*(usize::from(self.regs[0x5b]&15) + 16*usize::from(self.regs[0x5c])),
             0x5e => {
+                // DS000-08 §4.4 specifies an explicit zero even though §5.2.64
+                // resets to zero. Retain unprepared bytes for identification only.
+                if self.upload.is_none() {
+                    self.violations.push("write INIT_CTRL=0 before BMI270 configuration data");
+                    self.upload = Some(Box::new([0xff;8192]));
+                }
                 if let Some(byte) = self.upload.as_mut().and_then(|image| image.get_mut(self.addr)) { *byte = v; }
                 else if self.addr <= 8192 { self.violations.push("BMI270 upload outside configuration memory"); }
                 self.addr = self.addr.saturating_add(1);
             }
             0x59 if v == 1 => {
                 self.unknown_image = self.upload.take().as_deref() != Some(IMAGE);
-                self.ready = (!self.unknown_image).then(|| now + u64::from(self.ready_delay_us)*US);
+                self.ready = (self.prepared && !self.unknown_image).then(|| now + u64::from(self.ready_delay_us)*US);
+                self.prepared = false;
                 if self.regs[0x7d]&4!=0 { self.next = self.ready.unwrap_or(now)+self.period; }
             }
             0x46 | 0x47 => self.regs[0x1d] |= self.fifo_flags(),
@@ -183,6 +191,20 @@ mod tests {
         }
         b.write(0x59,1,wait);
         b
+    }
+    #[test]
+    fn unprepared_image_can_be_identified_but_does_not_predict_readiness() {
+        for corrupt in [false,true] {
+            let mut b = Bmi270::default();
+            b.write(0x7c,0,450*US);
+            for (i,&byte) in IMAGE.iter().enumerate() {
+                b.write(0x5e,byte ^ u8::from(corrupt && i==42),900*US);
+            }
+            b.write(0x59,1,900*US);
+            assert_eq!(b.violations,["write INIT_CTRL=0 before BMI270 configuration data"]);
+            assert_eq!(b.unknown_image,corrupt);
+            assert!(!b.ready(CPU_HZ));
+        }
     }
     #[test]
     fn word_addresses_chunking_and_ready_polling() {

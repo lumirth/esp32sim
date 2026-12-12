@@ -190,3 +190,16 @@ missing-preparation diagnostic, a recognized image and no supported
 ready prediction. A one-byte mutation must still mark the image unknown.
 Verify the shared Bosch file against its independently derived digest.
 
+
+### Narrower pull-up prediction
+
+Direct pulldown tests distinguished the mutation. M5GFX 0.3.1
+`lgfx/v1/platforms/esp32/common.inl` pinMode sets the open-drain bit,
+writes high and enables output even for a pulldown measurement. At
+5f10229d pad_levels treats enabled high as driven high. IDF v5.5.1
+[S3 gpio_reg.h](https://github.com/espressif/esp-idf/blob/v5.5.1/components/soc/esp32s3/register/soc/gpio_reg.h#L308-L313)
+gives PAD_DRIVER at bit 2. Releasing an open drain should allow a
+pulldown to win without the board resistors. Predict low in that case,
+high with board resistors or push-pull drive, and low with either
+low driver. Change only the drive mode and check for a falling edge.
+Then repeat both hello mutations unchanged.
