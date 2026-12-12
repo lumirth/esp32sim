@@ -5,6 +5,9 @@ use esp_soc::SocBus as _;
 use std::{path::PathBuf,time::Instant};
 #[path="../../tests/common.rs"]
 mod common;
+#[path="challenge/qualification.rs"]
+mod qualification;
+use qualification::{Mode,Observation};
 
 #[test]
 fn bosch_sensorapi_image_is_pinned() {
@@ -18,10 +21,7 @@ const MS:u64 = 240_000;
 struct Run { m:Machine, board:Shared, time:Timeline, wall:Instant }
 
 impl Run {
-    fn boot(dir:&str, name:&str, unit:Unit) -> Self {
-        Self::configured(dir,name,unit,|_| {})
-    }
-    fn configured(dir:&str, name:&str, unit:Unit, before_boot:impl FnOnce(&mut Machine)) -> Self {
+    fn timed(dir:&str, name:&str, unit:Unit, mode:Mode, before_boot:impl FnOnce(&mut Machine)) -> Self {
         let root = PathBuf::from(std::env::var_os("K150_CHALLENGE").expect("set K150_CHALLENGE as in docs/k150-challenge.md"));
         let rom = PathBuf::from(std::env::var_os("ESP32SIM_ROM_DIR").expect("set ESP32SIM_ROM_DIR to web/wasm/fw"));
         let (mut m,board) = machine_with_unit(Inputs { vbus:true,serial_host:true,..Default::default() },unit).unwrap();
@@ -40,7 +40,7 @@ impl Run {
         if name!="firmware.bin" { m.bus.gpio_set_input(5,false); }
         if dir=="wrong" { m.bus.gpio_set_input(6,false); }
         before_boot(&mut m);
-        let time = Timeline::batched(&mut m,1,64).unwrap();
+        let time = mode.start(&mut m);
         let wall = Instant::now();
         m.boot_rom();
         Self { m, board, time, wall }
@@ -73,7 +73,11 @@ impl Run {
 #[test]
 #[ignore = "needs generic_gpio build and S3 ROM, see docs/k150-challenge.md"]
 fn external_idf_gpio() {
-    let mut r = Run::boot("gpio","generic_gpio.bin",Unit::default());
+    gpio_example(Mode::Fast);
+}
+
+fn gpio_example(mode:Mode) -> Vec<String> {
+    let mut r = Run::timed("gpio","generic_gpio.bin",Unit::default(),mode,|_| {});
     r.wait("cnt: 0");
     let base = r.m.bus.cycles;
     for i in 1..=6 {
@@ -84,8 +88,12 @@ fn external_idf_gpio() {
     for (pin,level,n) in [(4,1,3),(4,0,3),(5,1,3),(5,0,0)] {
         assert_eq!(text.matches(&format!("GPIO[{pin}] intr, val: {level}")).count(),n,"{text}");
     }
+    let order:Vec<_> = text.lines().filter(|l|l.contains("] intr, val:")).map(String::from).collect();
+    println!("GPIO,{mode:?},{base},{},{},{order:?}",r.m.bus.cycles,r.wall.elapsed().as_micros());
+    order
 }
 
+#[derive(Debug,PartialEq,Eq)]
 struct Counts { pulses:usize, irq:usize }
 impl Counts {
     fn check(&self) -> Result<(), &'static str> {
@@ -96,10 +104,22 @@ impl Counts {
 }
 
 fn mixed(dir:&str, program:bool, delay:u64) -> Counts {
-    let mut r = Run::boot(dir,"mixed.bin",Unit::default());
+    let sample = observe(dir,program,Start::Relative(delay),Unit::default(),Mode::Fast);
+    assert_eq!(sample.fifo,24,"four 100 Hz conversions during the 40–43 ms window");
+    sample.counts
+}
+
+enum Start { Relative(u64), Absolute(u64) }
+
+fn observe(dir:&str, program:bool, start:Start, unit:Unit, mode:Mode) -> Observation {
+    let mut r = Run::timed(dir,"mixed.bin",unit,mode,|_| {});
     r.m.bus.gpio_set_input(7,!program);
     r.wait("window begin");
     let base = r.m.bus.cycles;
+    let delay = match start {
+        Start::Relative(dt) => dt,
+        Start::Absolute(at) => at.checked_sub(base).expect("choose a G5 train after the window opens"),
+    };
     let frames = r.m.bus.periph.i2s0.frames_out;
     let clocks = r.m.bus.periph.residency().unwrap();
     for i in 0..120 {
@@ -109,13 +129,21 @@ fn mixed(dir:&str, program:bool, delay:u64) -> Counts {
     }
     let (mut busy,mut dma,mut both) = (0,0,0);
     let mut last_busy = 0;
+    // Time of first sample seeing flash busy, SPI DMA, 80 MHz residency and a flash commit.
+    let mut milestones = [0;4];
+    r.m.bus.flash_log = Some(Vec::new());
     let mut report = None;
     for _ in 0..1600 {
         r.step(MS/10);
         let p = &r.m.bus.periph;
         let writing = !r.m.bus.flash_available();
         let moving = p.spi3.has_pending_transfer() && p.gdma.out.iter().any(|ch| ch.peri_sel==1 && ch.desc!=0);
-        if writing { last_busy = r.m.bus.cycles-base; }
+        let elapsed = r.m.bus.cycles-base;
+        if writing { last_busy = elapsed; }
+        let events = [writing,moving,p.residency().unwrap()[2]>clocks[2],!r.m.bus.flash_log.as_ref().unwrap().is_empty()];
+        for (time,seen) in milestones.iter_mut().zip(events) {
+            if seen && *time==0 { *time=elapsed; }
+        }
         busy += usize::from(writing);
         dma += usize::from(moving);
         both += usize::from(writing && moving);
@@ -144,7 +172,7 @@ fn mixed(dir:&str, program:bool, delay:u64) -> Counts {
         }
     }
     assert!(b.imu.violations.is_empty());
-    assert_eq!(b.imu.drained,24,"four 100 Hz conversions during the 40–43 ms window");
+    assert!(b.imu.drained>0 && b.imu.drained.is_multiple_of(6));
     assert_eq!(fifo.parse::<u64>().unwrap(),b.imu.drained);
     assert_eq!(b.codec_frame_hz(&r.m.bus),Some(16_000));
     // Each 64-pixel stripe holds 32 little-endian stereo frames.
@@ -157,9 +185,22 @@ fn mixed(dir:&str, program:bool, delay:u64) -> Counts {
     assert!(rates[2]>0 && rates[3]>0 && rates[0]==0);
     assert!(dma>0 && p.spi3.transfers>=16);
     assert_eq!(busy>0,program);
-    assert_eq!(both>0,program);
+    let log = r.m.bus.flash_log.as_ref().unwrap();
+    let mut offset = 0x110000;
+    for write in log {
+        assert_eq!(write.offset,offset,"scratch bytes must commit in order");
+        offset += write.bytes.len();
+    }
+    assert_eq!(offset,if program {0x110100} else {0x110000});
+    assert_eq!(both>0,program,"check overlap of SPI3 DMA and flash programming");
     for i in 0..256 { assert_eq!(r.m.bus.flash[0x110000+i],if program {i as u8^0xa5} else {255}); }
-    counts
+    let gaps = r.text().lines().filter_map(|line| line.strip_prefix("gap "))
+        .map(|s|s.replace(' ',"-")).collect::<Vec<_>>().join("|");
+    let stats = r.m.bus.observations().unwrap_or_default();
+    assert_eq!(stats.unsupported,None,"{stats:?}");
+    assert_eq!(stats.lost,0,"{stats:?}");
+    Observation { counts,base,elapsed,milestones,last_busy,overlap:both,frames:n,fifo:b.imu.drained,
+        rates,gaps,commits:log.len(),fills:stats.fills[1],wait:stats.dma_wait_ticks,wall:r.wall.elapsed().as_micros() }
 }
 
 #[test]
@@ -190,15 +231,24 @@ fn external_wrong_pin() {
 #[test]
 #[ignore = "needs mixed probe build and S3 ROM, see docs/k150-challenge.md"]
 fn external_sensor_timeout() {
-    let mut r = Run::boot("mixed","mixed.bin",Unit { imu_ready_us:100_000,..Unit::default() });
+    sensor_timeout(Mode::Fast);
+}
+
+fn sensor_timeout(mode:Mode) {
+    let mut r = Run::timed("mixed","mixed.bin",Unit { imu_ready_us:100_000,..Unit::default() },mode,|_| {});
     r.wait("sensor not ready");
     assert!(!r.text().contains("window begin"));
+    println!("TIMEOUT,{mode:?},{},{}",r.m.bus.cycles,r.wall.elapsed().as_micros());
 }
 
 #[test]
 #[ignore = "needs both sticky firmware builds, boot_app0.bin and S3 ROM"]
 fn external_sticky() {
-    let mut hello = Run::boot("sticky/.pio/build/r1_hello","firmware.bin",Unit::default());
+    sticky(Mode::Fast);
+}
+
+fn sticky(mode:Mode) -> String {
+    let mut hello = Run::timed("sticky/.pio/build/r1_hello","firmware.bin",Unit::default(),mode,|_| {});
     hello.step(1000*MS);
     let b = hello.board.borrow();
     let frame = b.frame();
@@ -209,7 +259,9 @@ fn external_sticky() {
     assert_eq!(b.rejected_spi,0);
     assert!(b.violations.is_empty());
     drop(b);
-    let mut r = Run::boot("sticky/.pio/build/mic_speaker_demo","firmware.bin",Unit::default());
+    let pixels = common::sha256_hex(&frame.iter().flat_map(|v|v.to_le_bytes()).collect::<Vec<_>>());
+    let wall = hello.wall.elapsed().as_micros();
+    let mut r = Run::timed("sticky/.pio/build/mic_speaker_demo","firmware.bin",Unit::default(),mode,|_| {});
     r.step(1100*MS);
     let first = r.m.bus.periph.spi3.transfers;
     let base = r.m.bus.cycles;
@@ -219,6 +271,7 @@ fn external_sticky() {
     let mut vu = false;
     let mut back = false;
     let mut clock = None;
+    let mut transitions = [0;3];
     for _ in 0..100 {
         r.step(10*MS);
         let b = r.board.borrow();
@@ -227,6 +280,9 @@ fn external_sticky() {
         vu |= !tone && green;
         tone |= frame.contains(&0xf81f);
         back |= tone && green && !frame.contains(&0xf81f);
+        for (time,seen) in transitions.iter_mut().zip([vu,tone,back]) {
+            if seen && *time==0 { *time=r.m.bus.cycles; }
+        }
         clock = clock.or_else(|| b.codec_frame_hz(&r.m.bus));
     }
     let p = &r.m.bus.periph;
@@ -243,6 +299,8 @@ fn external_sticky() {
         assert_eq!(b.imu.violations,["write INIT_CTRL=0 before BMI270 configuration data"],
             "check M5Unified 0.3.1 and the INIT_CTRL sequence independently of the frame");
     }
+    println!("STICKY,{mode:?},{pixels},{first},{},{},{},{transitions:?},{wall},{}",p.spi3.transfers,p.i2s0.frames_out,p.i2s0.bytes_in,r.wall.elapsed().as_micros());
+    pixels
 }
 
 // A separate, slow GPIO master. IDF v5.5.1 S3 gpio_reg.h and io_mux_reg.h.
@@ -371,7 +429,7 @@ fn hello_frame(frame:&[u16]) -> bool {
 fn external_identification_faults() {
     // Mutate hardware before the ROM reads it. The binary and frame predicate stay fixed.
     for fault in ["QFN56","missing pull-ups"] {
-        let mut r = Run::configured("sticky/.pio/build/r1_hello","firmware.bin",Unit::default(),|m| {
+        let mut r = Run::timed("sticky/.pio/build/r1_hello","firmware.bin",Unit::default(),Mode::Fast,|m| {
             if fault=="QFN56" {
                 let e = &mut m.bus.periph.efuse;
                 e.ram.write(0x50,e.read(0x50) & !(7<<21));
