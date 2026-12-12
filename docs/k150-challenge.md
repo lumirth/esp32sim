@@ -72,3 +72,14 @@ The GPIO master check passed, but both programs still tried address
 defines PICO as LGA56, code 1. M5GFX chooses the QFN56 list on the generic
 chip's code 0. Expect K150 to advertise code 1 even after a reset while
 the bare S3 keeps 0. Only then should the software probe try PM1.
+
+### Reset timing prediction
+
+Both unmodified programs produced SPI frames and the diagnostic
+“SLPOUT before reset recovery”. Check the model against
+[ST7789P3 v1.0 table 8 and SWRESET](https://www.lcdwiki.com/res/E32R24P/ST7789P3_SPEC_V1.0.pdf).
+Table 8 associates notes 6 and 7 with reset during Sleep Out.
+Expect a 5 ms recovery for hardware reset during Sleep In. Retain
+the 120 ms SLPOUT exclusion after reset from Sleep Out. Software reset
+in Sleep In separately requires the longer wait. Straddle each limit
+before interpreting the warning. Preserve any violations.
