@@ -356,7 +356,7 @@ pub(crate) fn defer_instruction<B: Bus>(cpu: &Cpu, bus: &mut B, i: &Insn) -> boo
 /// EX138: the register a load leaves its result in, for the measured load-use cycle (EX067: an
 /// instruction that reads the result of the load right before it waits one cycle).
 #[inline]
-pub(crate) fn load_result(i: &Insn) -> Option<u8> {
+pub fn load_result(i: &Insn) -> Option<u8> {
     use Op::*;
     matches!(i.op, L32i | L32iN | L32r | L8ui | L16ui | L16si | L32ai | L32e | S32c1i).then_some(i.t)
 }

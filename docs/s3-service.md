@@ -233,3 +233,39 @@ checked again after that manifest change.
 counts and console hashes for all four workloads with the profile off.
 S3 Hello was slower on repeat. The final code took 0.46 s at the median
 versus 0.44 s for the upstream reference.
+
+## Integer load dependencies
+
+EX067 and EX138 distinguish independent issue from a use of a
+just-loaded scalar. The strict SRAM model applies this distinction to
+a limited instruction set. The block translator folds it into the
+price of generated code. The separate EX276 service path decodes the
+recorded instruction after execution. Enable `Profile::sram_load_use`
+to carry the loaded register from one recorded issue to the next on
+the same core. Check the decoded read mask, even for instructions with
+an immediate in one of the register fields. A trap, an idle issue or
+a reset clears the dependency. A host pause preserves it.
+
+Reproduce with `cargo test --release -p esp32s3 --test service`. At
+40 MHz one core cycle takes six reference ticks. In `load_then_consume`
+an adjacent integer add followed by RSR.CCOUNT gives the following
+counter at the RSR. The observations agree across a host pause just
+after the load.
+
+| SRAM load and consumer | Cycles |
+| --- | ---: |
+| Dependent add, uniform issue control | 2 |
+| Dependent add, one cycle per issue and interlock | 3 |
+| NOP between load and dependent add | 3 |
+| Independent add | 2 |
+| Dependent add, two cycles per issue | 4 |
+
+An extra cycle goes on the consumer's completion price. The service
+model still makes architectural effects visible at issue and handles
+bus waits separately. The hypothesis extends the scalar word-load
+rule to integer loads classified by `xtensa_lx7::exec::load_result`
+from the SRAM windows. It counts an adjacent dependence even if the
+bus also stalls. It assigns no extra wait to a paired consumer after
+a two-cycle issue slot. The second probe interleaves dependent narrow
+loads on two cores and checks for one wait apiece. Flash, MMIO and
+overwrite-only destinations should each give zero waits.

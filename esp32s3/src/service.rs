@@ -11,6 +11,9 @@ use emu_core::{ExecutionFacts, MemoryAccessKind};
 #[derive(Clone, Copy, Debug)]
 pub struct Profile {
     pub issue: u32,
+    /// Price an immediate integer dependency on an internal SRAM load.
+    /// A two-cycle issue slot already leaves one cycle before the consumer.
+    pub sram_load_use: bool,
     pub taken_branch: u32,
     pub trap: u32,
     /// CPU service prices. Flash and PSRAM prices also apply to DMA.
@@ -27,7 +30,7 @@ impl Profile {
     /// following the independent-load case in tests/fixtures/sram-cost-receipt.json.
     /// DMA assumes one 32-bit internal beat per 80 MHz clock.
     pub fn payload_only() -> Self {
-        Self { issue: 1, taken_branch: 3, trap: 3, wire_first: false,
+        Self { issue: 1, sram_load_use: false, taken_branch: 3, trap: 3, wire_first: false,
             dma_sram: MemoryPrice { latency: 0, bytes_per_beat: 4, cycles_per_beat: 3 },
             memory: MemoryConfig {
                 flash: MemoryPrice { latency: 0, bytes_per_beat: 1, cycles_per_beat: 6 },
@@ -47,7 +50,7 @@ pub fn attach(m: &mut Machine, profile: Profile) -> Result<ApproximateCostModel,
         return Err("use positive LX7 cycle prices".into());
     }
     let model = ApproximateCostModel::new(ApproximateTimingConfig {
-        issue: profile.issue, taken_branch: profile.taken_branch, trap: profile.trap, ..Default::default()
+        issue: profile.issue, sram_load_use: profile.sram_load_use, taken_branch: profile.taken_branch, trap: profile.trap, ..Default::default()
     });
     m.set_cost_model(Box::new(model.clone()))?;
     reset_ports(&mut m.bus.periph);

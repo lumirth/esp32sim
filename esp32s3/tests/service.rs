@@ -32,6 +32,66 @@ fn install(m: &mut Machine,p: Profile) -> Result<esp32s3::approximate_timing::Ap
 
 fn until(m: &mut Machine, ticks: u64) { Timeline::default().run_to(m,ticks).unwrap(); }
 
+// At the reset frequency each CPU cycle takes six reference ticks.
+// The first RSR after the pair reads the issue clock, including a
+// one-cycle wait if the ADD immediately needs the SRAM load.
+#[test]
+fn load_then_consume() {
+    for (issue, enabled, gap, add, wait) in [
+        (1,false,false,4,0), (1,true,false,4,1), (1,true,true,4,0),
+        (1,true,false,5,0), (2,true,false,4,0),
+    ] {
+        for split in [false,true] {
+            let mut code = LOAD[..3].to_vec(); // l32i a4,a2,0
+            if gap { code.extend([0x3d,0xf0]); } // nop.n
+            // add.n a6,an,an; rsr.ccount a7; j .
+            code.extend([add<<4|10,0x60|add,0x70,0xea,3,6,255,255]);
+            let mut m = chip(&code);
+            m.cores[0].set_ar(2,0x3fc89000);
+            m.cores[0].set_ar(5,5);
+            m.bus.write32(0x3fc89000,4).unwrap();
+            let model = install(&mut m,Profile { issue, sram_load_use: enabled,
+                ..Profile::payload_only() }).unwrap();
+            let cycles = (2+u32::from(gap))*issue+wait;
+            if split { until(&mut m,6); }
+            until(&mut m,u64::from(cycles+issue)*6);
+            assert_eq!(m.cores[0].get_ar(6),2*u32::from(add));
+            assert_eq!(m.cores[0].get_ar(7),cycles,
+                "Charge the adjacent SRAM dependency before issuing the following RSR");
+            assert_eq!(model.stats().events[0],3+u64::from(gap));
+            assert_eq!(model.stats().load_use_waits,[u64::from(wait),0]);
+        }
+    }
+}
+
+#[test]
+fn interlock_is_local_to_each_core_and_internal_sram() {
+    // l32i.n a4,a2,0; add.n a6,a4,a4; j .
+    let mut m = chip(&[0x48,0x02,0x4a,0x64,6,255,255]);
+    // l32i.n a5,a2,0; add.n a6,a5,a5; j .
+    m.bus.load_bytes(0x40000400,&[0x58,0x02,0x5a,0x65,6,255,255]).unwrap();
+    m.bus.write32(SYS,2).unwrap();
+    let p = Profile { sram_load_use: true, ..Profile::payload_only() };
+    let model = install(&mut m,p).unwrap();
+    assert!(matches!(m.run_until(1,|_|true),Stop::Halted));
+    for (c, core) in m.cores.iter_mut().enumerate() {
+        core.set_ar(2,0x3fc89000 + c as u32 * 4);
+    }
+    until(&mut m,18);
+    assert_eq!(model.stats().load_use_waits,[1,1]);
+    assert_eq!(model.stats().events,[2,2]);
+
+    for (base,next) in [(SYS,&[0x4a,0x64][..]), (D,&[0x4a,0x64]), (0x3fc89000,&[0x40,0xea,3])] {
+        // The last pair overwrites a4 with RSR.CCOUNT, which does not read a4.
+        let mut m = chip(&[&LOAD[..3],next,J].concat());
+        m.cores[0].set_ar(2,base);
+        let model = install(&mut m,p).unwrap();
+        until(&mut m,252);
+        assert!(model.stats().events[0] >= 2);
+        assert_eq!(model.stats().load_use_waits,[0,0]);
+    }
+}
+
 #[test]
 fn throughput_control_and_exception_entry() {
     for (code,count) in [(&[0x3d,0xf0].repeat(12)[..],12),(J,4)] {

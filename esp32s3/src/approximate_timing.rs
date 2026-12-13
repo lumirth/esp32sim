@@ -8,6 +8,8 @@ use crate::approximate_cache::{CacheAccess, CacheConfig, CacheTiming};
 #[derive(Clone, Copy, Debug)]
 pub struct ApproximateTimingConfig {
     pub issue: u32,
+    /// One bubble on an adjacent consumer of a scalar internal SRAM load.
+    pub sram_load_use: bool,
     pub taken_branch: u32,
     pub trap: u32,
     /// Extra cycles per mapped external-memory access, including instruction fetch.
@@ -20,7 +22,7 @@ pub struct ApproximateTimingConfig {
 
 impl Default for ApproximateTimingConfig {
     fn default() -> Self {
-        Self { issue: 1, taken_branch: 3, trap: 3, external_extra: 0, mmio_extra: 0, data_cache: None }
+        Self { issue: 1, sram_load_use: false, taken_branch: 3, trap: 3, external_extra: 0, mmio_extra: 0, data_cache: None }
     }
 }
 
@@ -28,6 +30,7 @@ impl Default for ApproximateTimingConfig {
 pub struct ApproximateTimingStats {
     pub events: [u64; 2],
     pub cycles: [u64; 2],
+    pub load_use_waits: [u64; 2],
     pub traps: u64,
     pub controls: u64,
     pub opcode_fallbacks: u64,
@@ -43,6 +46,7 @@ pub struct ApproximateTimingStats {
 #[derive(Clone, Debug)]
 pub struct ApproximateCostModel {
     pub config: ApproximateTimingConfig,
+    pending: [Option<u8>; 2],
     stats: Rc<RefCell<ApproximateTimingStats>>,
     data_cache: Rc<RefCell<Option<CacheTiming>>>,
 }
@@ -53,7 +57,7 @@ impl Default for ApproximateCostModel {
 
 impl ApproximateCostModel {
     pub fn new(config: ApproximateTimingConfig) -> Self {
-        Self { config, stats: Rc::new(RefCell::new(ApproximateTimingStats::default())),
+        Self { config, pending: [None; 2], stats: Rc::new(RefCell::new(ApproximateTimingStats::default())),
             data_cache: Rc::new(RefCell::new(config.data_cache.map(CacheTiming::new))) }
     }
     pub fn stats(&self) -> ApproximateTimingStats { *self.stats.borrow() }
@@ -63,6 +67,10 @@ impl CostModel for ApproximateCostModel {
     fn lifecycle(&mut self, facts: &LifecycleFacts) -> Result<(), String> {
         if facts.chip != "esp32s3" || facts.cores != 2 {
             return Err("approximate timing supports ESP32-S3 only".into());
+        }
+        match facts.kind {
+            LifecycleKind::Attach | LifecycleKind::ChipReset => self.pending = [None; 2],
+            LifecycleKind::CoreReset(core) => *self.pending.get_mut(core).ok_or("invalid S3 core")? = None,
         }
         if facts.kind == LifecycleKind::Attach { *self.stats.borrow_mut() = ApproximateTimingStats::default(); }
         if matches!(facts.kind, LifecycleKind::Attach | LifecycleKind::ChipReset) {
@@ -75,11 +83,13 @@ impl CostModel for ApproximateCostModel {
         if facts.core >= 2 { return Err("invalid S3 core".into()); }
         let mut stats = self.stats.borrow_mut();
         let mut cycles = self.config.issue.max(1);
+        let pending = self.pending[facts.core].take();
         if !matches!(facts.outcome.kind, StepKind::Retired | StepKind::Idle) {
             stats.traps += 1;
             cycles = self.config.trap.max(1);
         } else if let Some(bytes) = facts.outcome.bytes {
-            let op = xtensa_lx7::decode(facts.outcome.pc, bytes).op;
+            let instruction = xtensa_lx7::decode(facts.outcome.pc, bytes);
+            let op = instruction.op;
             cycles = match op {
                 Op::Quos | Op::Quou => 4,
                 Op::Rems | Op::Remu => 5,
@@ -94,6 +104,20 @@ impl CostModel for ApproximateCostModel {
                     cycles
                 }
             };
+            // EX067 / EX138 on the recorded issue path (EX276). Use decoded
+            // AR operands. A selector or a write with the same number is free.
+            // An intervening instruction, trap, or idle step clears the hazard.
+            if self.config.sram_load_use && self.config.issue == 1 {
+                use crate::bus::{DRAM_LOW, DRAM_HIGH, IRAM_LOW, IRAM_HIGH};
+                if pending.is_some_and(|r| instruction.gpr_effects().reads & (1 << r) != 0) {
+                    cycles = cycles.saturating_add(1);
+                    stats.load_use_waits[facts.core] += 1;
+                }
+                self.pending[facts.core] = xtensa_lx7::exec::load_result(&instruction).filter(|_| {
+                    facts.accesses.iter().any(|a| a.kind == MemoryAccessKind::Read && a.fault.is_none()
+                        && matches!(a.address, DRAM_LOW..DRAM_HIGH | IRAM_LOW..IRAM_HIGH))
+                });
+            }
         }
         if facts.outcome.control.is_some() { stats.controls += 1; }
         for access in facts.accesses {
