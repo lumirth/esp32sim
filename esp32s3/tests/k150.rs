@@ -21,14 +21,15 @@ fn package_and_reset_straps() {
 }
 
 #[test]
-#[ignore = "needs the S3 mask ROM and hello images from tools/fetch-demo-assets.sh"]
+#[ignore = "needs the S3 mask ROM from tools/fetch-rom-elfs.sh"]
 fn normal_and_download_rom_boot() {
-    let dir = std::path::PathBuf::from(std::env::var_os("ESP32SIM_ROM_DIR").expect("set ESP32SIM_ROM_DIR to web/wasm/fw"));
+    let rom = esp_soc::rom::require("esp32s3_rev0_rom.elf");
+    let hello = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../web/wasm/fw/public");
     for (download,priced) in [(true,0),(false,0),(false,1),(false,2)] {
         let (mut m,_) = machine(Inputs { download,..Default::default() });
-        m.load_rom(&std::fs::read(dir.join("esp32s3_rev0_rom.elf")).unwrap()).unwrap();
+        m.load_rom(&std::fs::read(&rom).unwrap()).unwrap();
         for (offset,name) in [(0,"hello-bootloader.bin"),(0x8000,"hello-ptable.bin"),(0x10000,"hello_world.bin")] {
-            m.write_flash(offset,&std::fs::read(dir.join("public").join(name)).unwrap()).unwrap();
+            m.write_flash(offset,&std::fs::read(hello.join(name)).expect("Use the checked-in hello images in web/wasm/fw/public")).unwrap();
         }
         m.console.capture = true;
         m.console.mask = 3;
@@ -58,9 +59,9 @@ fn normal_and_download_rom_boot() {
 #[ignore = "needs ESP-IDF locks probe and ESP32SIM_ROM_DIR"]
 fn external_freertos_locks_and_independent_counters() {
     let dir = std::path::PathBuf::from(std::env::var_os("K150_PROBE").expect("set K150_PROBE to build directory of esp32s3/probes/locks"));
-    let rom = std::path::PathBuf::from(std::env::var_os("ESP32SIM_ROM_DIR").expect("set ESP32SIM_ROM_DIR to web/wasm/fw"));
+    let rom = esp_soc::rom::require("esp32s3_rev0_rom.elf");
     let (mut m,_) = machine(Default::default());
-    m.load_rom(&std::fs::read(rom.join("esp32s3_rev0_rom.elf")).unwrap()).unwrap();
+    m.load_rom(&std::fs::read(rom).unwrap()).unwrap();
     for (offset,name) in [(0,"bootloader/bootloader.bin"),(0x8000,"partition_table/partition-table.bin"),(0x10000,"locks.bin")] {
         m.write_flash(offset,&std::fs::read(dir.join(name)).unwrap()).unwrap();
     }
