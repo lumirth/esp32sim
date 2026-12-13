@@ -164,6 +164,30 @@ fn waiti_stops_at_the_first_cpu_edge_after_the_pulse() {
         assert_ne!(m.cores[0].interrupt & (1<<9),0);
         t.run_to(&mut m,108).unwrap();
         assert!(!m.cores[0].waiting);
+        assert_eq!(m.cores[0].ccount,18,"Charge the interrupt slot while waking from WAITI");
+    }
+}
+
+// A NOP retires. A following load to a4 faults on the occupied
+// adjacent window before it can read memory. Both slots consume time.
+#[test]
+fn clock_tracks_pre_execution_window_trap() {
+    for mode in [0,1,64] {
+        let mut m = chip(&[0x3d,0xf0,0x42,0x22,0]); // nop.n; l32i a4,a2,0
+        let mut t = if mode == 0 {
+            m.set_cost_model(Box::new(Price([3,3]))).unwrap();
+            Timeline::default()
+        } else { Timeline::batched(&mut m,3,mode).unwrap() };
+        let cpu = &mut m.cores[0];
+        cpu.ps = xtensa_lx7::state::ps::WOE;
+        cpu.windowbase = 0;
+        cpu.windowstart = 7;
+        cpu.vecbase = PC+0x1000;
+        cpu.ccount = u32::MAX-4;
+        t.run_to(&mut m,36).unwrap();
+        let cpu = &m.cores[0];
+        assert_eq!((cpu.pc,cpu.epc[1],cpu.insn_count),(PC+0x1000,PC+2,1));
+        assert_eq!(cpu.ccount,1,"Charge the pre-execution trap exactly once across wrap (mode {mode})");
     }
 }
 

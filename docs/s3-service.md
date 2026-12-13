@@ -132,6 +132,21 @@ both to finish.
 | PSRAM stores to five conflicting lines | With four assumed ways, the fifth evicted a dirty line. A 16, 32 or 64 byte line cost 24, 48 or 96 ticks per fill or eviction. |
 | Disabled cache, closed core port, invalid geometry | Diagnostic stop. Two virtual pages mapping one physical line shared a hit until invalidation. Chip reset dropped the outstanding stall. |
 
+The [timeline probes](../esp32s3/tests/timeline.rs) also count through
+entry itself. At 40 MHz a slot of three CPU cycles costs 18 ticks. A
+narrow NOP followed by a window overflow before a load consumes 36
+ticks, retires one instruction and adds six to CCOUNT, including across
+wrap. A one-slot interpreter batch, a 64-slot batch and per-instruction
+service give the same result. GPIO interrupt entry and wake from WAITI
+also advance CCOUNT by the whole slot. A core can trap before fetching
+or charging an instruction. The scheduler accounts for that slot once,
+including on cores that already charge it internally.
+
+```sh
+cargo test --locked --release -p esp32s3 --test timeline --test service
+cargo test --locked --release -p esp-soc --test cost_model
+```
+
 [Transfer probes](../esp32s3/tests/stream.rs) drive the register interface.
 At 80 MHz APB and APB/2 SCLK one byte consumes 16 APB edges.
 

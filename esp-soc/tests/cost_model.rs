@@ -411,6 +411,7 @@ fn interrupt_before_fetch_has_no_invented_access() {
     let state = state.lock().unwrap();
     assert!(matches!(state.facts[0].outcome.kind, StepKind::TrapBefore(Trap::Interrupt(1))));
     assert!(state.facts[0].accesses.is_empty());
+    assert_eq!(machine.cores[0].cycles,1,"Respect the interrupt slot already charged by the core");
 }
 
 #[test]

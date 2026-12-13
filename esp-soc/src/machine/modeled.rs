@@ -125,12 +125,20 @@ impl<S: Soc> Machine<S> {
                 self.bus.begin_timing_batch(core, now + spent);
                 if solo { self.bus.set_defer(spent > 0); }
                 let left = (cycles.saturating_sub(spent).div_ceil(u64::from(cpi)).max(1) as u32).min(budget);
+                let before = self.cores[core].insn_count();
                 let (done, stop) = if blocks { self.step_blocks(core, left) } else {
                     let stop = self.step_core(core);
                     if !self.cores[core].step_charges_cpi() { self.cores[core].advance_cycles(cpi - 1); }
                     (1, stop)
                 };
                 if let Some(stop) = stop { self.bus.set_defer(false); self.drain_console(); return stop; }
+                // Xtensa counts one slot for a trap before execution, even at
+                // the end of a block. Only executed instructions and idle
+                // steps have advanced CCOUNT. The trap ends the dispatch.
+                let cpu = &mut self.cores[core];
+                if cpu.step_charges_cpi() && !cpu.waiting() && cpu.insn_count().wrapping_sub(before) < u64::from(done) {
+                    cpu.advance_cycles(cpi);
+                }
                 if self.bus.sw_reset() {
                     self.bus.set_defer(false);
                     let extra = self.cores[core].take_timing_extra();
@@ -329,7 +337,15 @@ impl<S: Soc> Machine<S> {
         self.bus.note_pc(pc);
         let (outcome, accesses) = {
             let mut bus = RecordingBus::new(&mut self.bus, std::mem::take(&mut self.model_accesses));
-            let mut outcome = self.cores[core].step(&mut bus);
+            let cpu = &mut self.cores[core];
+            let before = cpu.insn_count();
+            let mut outcome = cpu.step(&mut bus);
+            // The scheduler adds cost−1. Supply the base cycle when the
+            // core took the trap without charging an instruction slot.
+            // RISC-V already charges that slot. Xtensa does not.
+            if matches!(outcome.kind, StepKind::TrapBefore(_)) && cpu.insn_count() == before {
+                cpu.advance_cycles(1);
+            }
             // A control operation is an occurrence, not a decoded intention. Current cores can
             // report it before a privilege or execution failure, so only retirement commits it.
             if !matches!(outcome.kind, StepKind::Retired) { outcome.control = None; }

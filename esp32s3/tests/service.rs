@@ -66,6 +66,8 @@ fn throughput_control_and_exception_entry() {
             assert_eq!(model.stats().traps,1);
             assert_eq!(m.cores[0].pc,PC+0x300);
             assert_eq!(m.cores[0].exccause,if irq {4} else {0});
+            assert_eq!(u64::from(m.cores[0].ccount),entry/6,
+                "Charge the whole entry to CCOUNT, including an IRQ taken before the fetch");
             until(&mut m,entry+6);
             assert_eq!(m.cores[0].pc,PC+0x302);
         }
